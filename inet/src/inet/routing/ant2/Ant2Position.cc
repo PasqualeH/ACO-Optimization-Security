@@ -224,6 +224,11 @@ void Ant2::applicaEsitoPosizione(const Ipv4Address& src, PositionObserved& o,
     else
         o.nonApplicabili++;
 
+    // Metrica di fiducia: entrano solo gli esiti concludenti, i dubbi no.
+    trustNota(o.nome, ant2trust::R_POSIZIONE,
+              esito.esito == ant2position::Esito::SUPERATO || esito.esito == ant2position::Esito::VIOLATO,
+              esito.esito == ant2position::Esito::VIOLATO);
+
     if (daRegistrare)
         positionCheckLogFile() << simTime() << "  " << io << "  " << o.nome << "  " << esito.controllo
                                << "  " << ant2position::esitoStr(esito.esito) << "  " << esito.dettaglio << "\n";
@@ -433,6 +438,12 @@ void Ant2::checkAvailabilityRule(const Ipv4Address& src, bool disponibile, doubl
         }
         else
             o.nonApplicabili++;
+        // Metrica di fiducia: entrano solo gli esiti concludenti. I dubbi
+        // restano fuori dal denominatore, altrimenti renderebbe piu' mite la
+        // punizione di chi riesce a farsi verificare di meno.
+        trustNota(o.nome, ant2trust::R_DISPONIBILITA,
+                  esito.esito == ant2availability::Esito::SUPERATO || esito.esito == ant2availability::Esito::VIOLATO,
+                  esito.esito == ant2availability::Esito::VIOLATO);
 
         if (daRegistrare)
             availabilityCheckLogFile() << simTime() << "  " << io << "  " << o.nome << "  " << esito.controllo
@@ -554,6 +565,16 @@ void Ant2::checkHelpRule(const Ipv4Address& src, bool disponibile, const Coord& 
     ant2help::Contesto c;
     c.disponibileDichiarata = disponibile;
     c.allaStazione = calculateEuclideanDistance(pos, chargingStation) <= positionParams.tolPosM;
+    // Da quando questo nodo vede il drone impegnato: lo sa la regola 3, che
+    // registra il timbro in cui lo stato atteso e' cambiato. Serve a stabilire a
+    // quale richiesta attribuire la disponibilita' a falsa quando ne sono
+    // arrivate due a poca distanza di tempo.
+    {
+        auto itDisp = availabilityObserved.find(src.getInt());
+        if (itDisp != availabilityObserved.end()
+            && itDisp->second.st.atteso != ant2availability::Stato::DISPONIBILE)
+            c.impegnatoDalTimbro = itDisp->second.st.istanteCambio;
+    }
 
     std::string io = getContainingNode(this)->getFullName();
     for (auto& esito : ant2help::checkHelp(helpPending, src.getInt(), timbro, c, helpParams)) {
@@ -567,6 +588,12 @@ void Ant2::checkHelpRule(const Ipv4Address& src, bool disponibile, const Coord& 
         }
         else
             o.nonApplicabili++;
+        // Metrica di fiducia: entrano solo gli esiti concludenti. I dubbi
+        // restano fuori dal denominatore, altrimenti renderebbe piu' mite la
+        // punizione di chi riesce a farsi verificare di meno.
+        trustNota(o.nome, ant2trust::R_AIUTO,
+                  esito.esito == ant2help::Esito::SUPERATO || esito.esito == ant2help::Esito::VIOLATO,
+                  esito.esito == ant2help::Esito::VIOLATO);
 
         if (daRegistrare)
             helpCheckLogFile() << simTime() << "  " << io << "  " << o.nome << "  " << esito.controllo
@@ -689,6 +716,12 @@ void Ant2::checkBandRule(const Ipv4Address& src, double maxBand, double throughp
         }
         else
             o.nonApplicabili++;
+        // Metrica di fiducia: entrano solo gli esiti concludenti. I dubbi
+        // restano fuori dal denominatore, altrimenti renderebbe piu' mite la
+        // punizione di chi riesce a farsi verificare di meno.
+        trustNota(o.nome, ant2trust::R_BANDA,
+                  esito.esito == ant2band::Esito::SUPERATO || esito.esito == ant2band::Esito::VIOLATO,
+                  esito.esito == ant2band::Esito::VIOLATO);
         if (daRegistrare)
             bandCheckLogFile() << simTime() << "  " << io << "  " << o.nome << "  " << esito.controllo
                                << "  " << ant2band::esitoStr(esito.esito) << "  " << esito.dettaglio << "\n";

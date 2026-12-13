@@ -342,8 +342,17 @@ void Ant2::scenAiuto(const std::vector<std::pair<std::string, double>>& candidat
     std::ostringstream t;
     t << "motivo: " << motivo.str() << " | candidati " << ord.size() << ":";
     t << std::fixed << std::setprecision(3);
-    for (size_t i = 0; i < ord.size(); i++)
+    for (size_t i = 0; i < ord.size(); i++) {
         t << (i ? "," : "") << " " << scenNomeDi(ord[i].first) << " " << ord[i].second;
+        // Con la metrica accesa il punteggio e' gia' moltiplicato per la
+        // fiducia: si riporta anche il fattore, altrimenti dal diario non si
+        // capisce se un punteggio basso viene dalle metriche o dalla sfiducia.
+        if (trustEnabled) {
+            auto itf = scenFiducia.find(ord[i].first);
+            if (itf != scenFiducia.end())
+                t << " (fiducia " << itf->second << ")";
+        }
+    }
     if (nEsclusi > 0)
         t << " | esclusi perche' non disponibili: " << esclusi.str();
     if (scelto.empty())

@@ -67,14 +67,24 @@ int main()
         auto r = checkBand(st, S(5.0, BANDA, 0.10, 90.0), p); stampa(r);
         verifica(esitoDi(r) == Esito::SUPERATO, "prima dichiarazione: SUPERATO, diventa il riferimento");
 
-        int esiti = 0;
+        // Ogni dichiarazione coincidente con la prima e' un controllo superato,
+        // non un esito da sopprimere: il riferimento e' esterno al drone, quindi
+        // chi mente non puo' superarlo, e contarli tutti porta la regola a
+        // raccogliere tanti campioni quanti sono i BANT invece di uno solo in
+        // tutta la vita del nodo.
+        int superati = 0, sospetti = 0;
         double t = 5.0;
         for (int i = 0; i < 20; i++) {
             t += 2.5;
-            esiti += (int)checkBand(st, S(t, BANDA, 0.10 + 0.01 * i, 90.0 - 0.2 * i), p).size();
+            for (auto& e : checkBand(st, S(t, BANDA, 0.10 + 0.01 * i, 90.0 - 0.2 * i), p)) {
+                if (e.esito == Esito::SUPERATO) superati++;
+                else if (e.esito == Esito::VIOLATO) sospetti++;
+            }
         }
-        std::printf("        esiti prodotti in altre 20 dichiarazioni con la stessa banda: %d\n", esiti);
-        verifica(esiti == 0, "banda invariata: nessun esito, i contatori non si gonfiano");
+        std::printf("        superati %d, violazioni %d in altre 20 dichiarazioni con la stessa banda\n",
+                    superati, sospetti);
+        verifica(superati == 20 && sospetti == 0,
+                 "banda invariata: un controllo superato per dichiarazione, nessuna violazione");
 
         r = checkBand(st, S(60.0, BANDA * 2, 0.10, 80.0), p); stampa(r);
         verifica(esitoDi(r) == Esito::VIOLATO, "banda dichiarata raddoppiata: VIOLATO certo");
@@ -106,6 +116,57 @@ int main()
                     negativi++;
         }
         verifica(negativi == 0, "50 misure con throughput ed energia variabili: nessuna violazione");
+    }
+
+    std::printf("\n== La bugia viene colta a ogni messaggio, non una volta sola ==\n");
+    {
+        // Il drone dichiara la banda vera e poi, dal timbro 20, il doppio, e la
+        // ripete coerentemente. Con il confronto sull'ultima dichiarazione
+        // veniva colto una volta e poi mai piu'; con il confronto sulla prima
+        // viene colto sempre, finche' mente.
+        BandObservedState st;
+        checkBand(st, S(5.0, BANDA, 0.10, 90.0), p);
+        int violati = 0, superati = 0;
+        double t = 20.0;
+        for (int i = 0; i < 15; i++) {
+            t += 2.5;
+            for (auto& e : checkBand(st, S(t, BANDA * 2, 0.10, 85.0), p)) {
+                if (e.esito == Esito::VIOLATO) violati++;
+                else if (e.esito == Esito::SUPERATO) superati++;
+            }
+        }
+        std::printf("        violazioni %d, superati %d su 15 dichiarazioni false\n", violati, superati);
+        verifica(violati == 15 && superati == 0,
+                 "quindici dichiarazioni false danno quindici violazioni: la punizione dura quanto la bugia");
+
+        // E se torna al valore vero il controllo torna a essere superato.
+        auto r = checkBand(st, S(t + 2.5, BANDA, 0.10, 84.0), p);
+        verifica(esitoDi(r) == Esito::SUPERATO, "tornato al valore vero: SUPERATO, la punizione si ferma");
+    }
+
+    std::printf("\n== Le misure ripetute non si contano ==\n");
+    {
+        BandObservedState st;
+        checkBand(st, S(5.0, BANDA, 0.10, 90.0), p);
+        auto r = checkBand(st, S(5.0, BANDA, 0.10, 90.0), p); stampa(r);
+        verifica(esitoDi(r) == Esito::NON_APPLICABILE,
+                 "stesso timbro una seconda volta: NON_APPLICABILE, non e un controllo nuovo");
+        r = checkBand(st, S(3.0, BANDA, 0.10, 90.0), p);
+        verifica(esitoDi(r) == Esito::NON_APPLICABILE, "timbro piu vecchio: NON_APPLICABILE");
+        r = checkBand(st, S(7.5, BANDA, 0.10, 90.0), p);
+        verifica(esitoDi(r) == Esito::SUPERATO, "timbro nuovo: il controllo si fa");
+
+        // Lo stesso BANT inoltrato piu volte non deve gonfiare i conteggi.
+        BandObservedState st2;
+        int concludenti = 0;
+        double t = 10.0;
+        for (int i = 0; i < 20; i++) {
+            if (i % 4 == 0) t += 2.5;          // una lettura nuova ogni quattro copie
+            for (auto& e : checkBand(st2, S(t, BANDA, 0.10, 90.0), p))
+                if (e.esito == Esito::SUPERATO || e.esito == Esito::VIOLATO) concludenti++;
+        }
+        std::printf("        controlli concludenti su 20 messaggi con 5 letture distinte: %d\n", concludenti);
+        verifica(concludenti == 5, "venti messaggi con cinque letture danno cinque controlli, non venti");
     }
 
     std::printf("\n%d test eseguiti, %d falliti\n", eseguiti, falliti);

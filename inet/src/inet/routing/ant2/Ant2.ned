@@ -263,6 +263,114 @@ simple Ant2 like IManetRouting
         // spazio che resta, le letture degli altri cluster, a rotazione.
         // Spegnerlo riporta al comportamento precedente, con tutte le righe in
         // un'unica riserva a rotazione: serve a confrontare le due pubblicazioni.
+        // --- Punteggio di reclutamento -------------------------------------
+        // La formula del paper pesa il numero di hop con c1/H, un decadimento
+        // continuo. Nel codice era scritta come divisione fra interi, quindi
+        // valeva 1 per un hop e 0 da due in su: il termine era binario e tutti
+        // i candidati oltre il primo salto risultavano uguali. Acceso usa la
+        // divisione reale; spegnerlo riporta al comportamento precedente, per
+        // poterli confrontare.
+        bool scoreHopReal = default(true);
+
+        // --- Metrica di fiducia --------------------------------------------
+        // Spenta per difetto, cosi' gli scenari esistenti non cambiano.
+        // Accendendola, il punteggio di reclutamento viene moltiplicato per la
+        // fiducia che chi recluta ha nel candidato.
+        bool trustEnabled = default(false);
+        // Registra anche le finestre premiate; per difetto solo le punizioni.
+        bool trustLogAll = default(false);
+        // Il Delta: ogni quanti secondi si chiude la finestra e si aggiorna la
+        // fiducia. Le misure sullo scenario finale dicono quanti controlli
+        // concludenti per coppia osservatore-drone si raccolgono al secondo:
+        // hop 3,82, energia 0,311, posizione 0,287, disponibilita' 0,281,
+        // impronta 0,152, aiuto e banda circa 0,008. Con 40 s si chiudono tre
+        // finestre in una simulazione da 120 e i campioni per finestra sono 153,
+        // 12, 11, 11 e 6.
+        double trustWindowS = default(40s) @unit(s);
+        // Fiducia di partenza: un drone mai controllato e' considerato
+        // affidabile, cosi' non si penalizza chi non si e' ancora potuto osservare.
+        double trustInitial = default(1.0);
+        // Controlli concludenti perche' una regola entri nel calcolo. Serve
+        // perche' le sette regole hanno frequenze molto diverse e un rapporto su
+        // uno o due campioni non significa niente: senza soglia una sola
+        // violazione su un solo controllo darebbe la punizione massima.
+        int trustMinSamples = default(5);
+        // La banda non ha piu' bisogno di una soglia propria: da quando il
+        // confronto avviene sempre con la PRIMA dichiarazione, che non si sposta
+        // mai, la regola produce un esito a ogni BANT e supera la soglia
+        // generale come le altre. Il parametro resta per poterla abbassare.
+        int trustMinSamplesBanda = default(5);
+        // Il falso aiuto invece resta binario per costruzione: l'obbligo nasce da
+        // una richiesta d'aiuto firmata, e di richieste ce ne sono poche per
+        // scenario. Con soglia 1 una violazione certa conta per quello che e',
+        // una bugia dimostrata.
+        int trustMinSamplesAiuto = default(1);
+        // Fondo di gravita' per ogni violazione certa. Senza di esso un drone
+        // potrebbe annacquare le bugie redditizie producendo bugie innocue, che
+        // hanno gravita' nulla ma aumentano il denominatore.
+        double trustMinSeverity = default(0.25);
+        // Quanta parte della distanza dal proprio limite si percorre a ogni
+        // finestra: rhoPunish verso lo zero, rhoReward verso l'uno. Il loro
+        // rapporto dice quanto e' piu' facile perdere la fiducia che
+        // riguadagnarla.
+        // Come si combinano gli R delle sette regole in un unico R.
+        //   "indipendenti"  1 - prodotto di (1 - R): vale R quando una sola
+        //                   regola accusa e cresce se piu' regole concordano
+        //   "media"         media pesata: punisce chi mente su una dimensione
+        //                   sola dividendo per quelle su cui e' onesto
+        //   "massimo"       il piu' grande fra gli R: il piu' severo e il piu'
+        //                   esposto a un singolo falso positivo
+        //   "pesata"        media delle R col peso di ogni regola proporzionale
+        //                   alle violazioni che ha trovato: le regole che non
+        //                   hanno trovato niente escono dal conto invece di
+        //                   diluire chi ha trovato la bugia. Con una sola regola
+        //                   che accusa da' lo stesso valore di "indipendenti".
+        string trustCombine = default("indipendenti");
+        // Come la R combinata muove la fiducia.
+        //   "moltiplicativa"  punizione T <- T * (1 - rhoPunish * R)
+        //                     premio    T <- T + rhoReward * (1 - T)
+        //                     ogni passo percorre una frazione della distanza dal
+        //                     proprio limite, quindi la fiducia resta dentro
+        //                     l'intervallo senza tagli e non ne toccca gli estremi
+        //   "additiva"        punizione T <- max(0, T - R)
+        //                     premio    T <- min(1, T + (1 - R) / T)
+        //                     i limiti li impone il taglio, quindi la fiducia puo'
+        //                     valere esattamente 0 ed esattamente 1. Da sapere
+        //                     prima di leggere i risultati: T + 1/T ha minimo 2 su
+        //                     tutto (0,1], quindi con R = 0 il premio satura
+        //                     SEMPRE e una finestra pulita riporta la fiducia a 1
+        //                     da qualunque valore, annullando ogni punizione
+        //                     precedente
+        string trustUpdate = default("moltiplicativa");
+        // Solo per "additiva": con il premio che divide per la fiducia, una
+        // fiducia azzerata dividerebbe per zero. Vero la lascia a zero per
+        // sempre, falso prende la formula alla lettera e la riporta a 1.
+        bool trustZeroAbsorbing = default(true);
+        double trustRhoPunish = default(0.5);
+        double trustRhoReward = default(0.1);
+        // Finestra propria di ogni regola, in secondi; zero usa trustWindowS.
+        // Le sette regole raccolgono prove a ritmi molto diversi: nello scenario
+        // S1 gli hop fanno 3,1 controlli al secondo per coppia e l'impronta 0,18,
+        // cioe' diciassette volte meno. Con una finestra unica il numero di
+        // campioni va tarato sulla regola piu' lenta, e le altre sprecano prove.
+        double trustWindowEnergia = default(0s) @unit(s);
+        double trustWindowPosizione = default(0s) @unit(s);
+        double trustWindowDisponibilita = default(0s) @unit(s);
+        double trustWindowAiuto = default(0s) @unit(s);
+        double trustWindowBanda = default(0s) @unit(s);
+        double trustWindowImpronta = default(0s) @unit(s);
+        double trustWindowHop = default(0s) @unit(s);
+        // Pesi delle sette regole nella media. Uguali per difetto: pesi diversi
+        // vanno ricavati dal vantaggio che ogni bugia procura nel reclutamento,
+        // e quella misura si fa sul protocollo con i pesi del punteggio corretti.
+        double trustWeightEnergia = default(1.0);
+        double trustWeightPosizione = default(1.0);
+        double trustWeightDisponibilita = default(1.0);
+        double trustWeightAiuto = default(1.0);
+        double trustWeightBanda = default(1.0);
+        double trustWeightImpronta = default(1.0);
+        double trustWeightHop = default(1.0);
+
         bool digestClusterFirst = default(true);
         // Il bollettino viaggiava solo in broadcast, che in 802.11 non ha ne'
         // riscontro ne' ritrasmissione. Acceso, viene mandato in UNICAST a ogni
@@ -315,6 +423,22 @@ simple Ant2 like IManetRouting
         // ogni nodo, energia realmente consumata, frame e byte trasmessi e
         // ricevuti, tempi della radio in trasmissione/ricezione/canale occupato.
         bool trafficEnergyLog = default(false);
+
+        // Registrazione del percorso dei pacchetti utente (solo misura, nessun
+        // effetto sul protocollo). Con pathLog = true ogni nodo scrive una riga
+        // nel file ant2_percorsi_*.log ogni volta che un pacchetto che non e'
+        // del protocollo (quindi traffico utente) lo attraversa: istante, nodo,
+        // mittente, destinatario, salto precedente, prossimo salto scelto dalla
+        // tabella IPv4 e identificatore d'albero del pacchetto. Raggruppando le
+        // righe per identificatore si ricostruisce il percorso intero del
+        // singolo pacchetto e quindi il numero di salti che ha fatto.
+        bool pathLog = default(false);
+
+        // Filtro sui mittenti da registrare, per non scrivere un file enorme:
+        // elenco di indirizzi separati da spazi o virgole, confrontati per
+        // prefisso (per esempio "10.0.0.1 10.0.0.2", oppure "10.0.0." per
+        // un'intera sottorete). Stringa vuota: si registrano tutti i mittenti.
+        string pathLogSources = default("");
 
         // Traceroute delle GCS (snapshot della rete, vedi Ant2Trace.cc). Con
         // traceEnabled = true (da impostare solo per le GCS) il nodo lancia,

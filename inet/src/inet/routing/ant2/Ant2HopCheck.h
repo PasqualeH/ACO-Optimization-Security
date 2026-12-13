@@ -148,6 +148,17 @@ struct HopOutcome {
     std::string controllo;
     Esito esito = Esito::NON_APPLICABILE;
     std::string dettaglio;
+    // Gravita' della violazione, fra 0 e 1, per la metrica di fiducia.
+    //
+    // Non si misura la differenza fra gli hop, che vale sempre uno o poco piu':
+    // si misura la FRAZIONE DI FEROMONE RUBATA. Il feromone che un nodo si
+    // prende dichiarando h hop e' 100/h, quello che gli spetterebbe al massimo
+    // e' 100/minimo, quindi la quota indebita e'
+    //     1 - dichiarati / minimo
+    // Chi dichiara 1 hop inoltrando un messaggio di altri, dove il minimo e' 2,
+    // si prende il doppio del dovuto e ha gravita' 0,5. La stessa formula vale
+    // sul controllo della catena, con il valore atteso al posto del minimo.
+    double gravita = 1.0;
 };
 
 namespace detail {
@@ -189,6 +200,7 @@ inline std::vector<HopOutcome> checkHopLocale(HopObservedState& st, int dichiara
         // Un hop non positivo non ha senso in nessun caso.
         o.esito = Esito::VIOLATO;
         o.dettaglio = "dichiara " + detail::num(dichiarato) + " hop, che non e' un valore possibile";
+        o.gravita = 1.0;   // valore impossibile: gravita' massima
         st.violati++;
         out.push_back(o);
         return out;
@@ -204,6 +216,9 @@ inline std::vector<HopOutcome> checkHopLocale(HopObservedState& st, int dichiara
             o.esito = Esito::VIOLATO;
             o.dettaglio = "ha creato e trasmesso lui stesso il messaggio, quindi e' a 1 hop, ma ne dichiara "
                         + detail::num(dichiarato);
+            // Dichiarare PIU' hop del vero non ruba feromone, ne regala: non e'
+            // un vantaggio, quindi la gravita' e' minima fra quelle possibili.
+            o.gravita = 0.0;
             st.violati++;
         }
     }
@@ -217,6 +232,7 @@ inline std::vector<HopOutcome> checkHopLocale(HopObservedState& st, int dichiara
             o.esito = Esito::VIOLATO;
             o.dettaglio = "sta inoltrando un messaggio creato da un altro, quindi gli hop sono almeno 2,"
                           " ma ne dichiara 1: non ha incrementato il contatore";
+            o.gravita = 1.0 - (double)dichiarato / 2.0;   // meta' del feromone e' rubata
             st.violati++;
         }
     }

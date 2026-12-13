@@ -210,6 +210,13 @@ struct EnergyOutcome
     std::string controllo;  // nome del controllo (es. "calo minimo")
     Esito esito;
     std::string dettaglio;  // numeri del confronto, in chiaro
+    // Gravita' della violazione, fra 0 e 1, per la metrica di fiducia. Sul calo
+    // minimo misura la FRAZIONE DEL CALO OBBLIGATORIO CHE IL DRONE NON HA
+    // DICHIARATO: chi dichiara di aver consumato meta' di quanto doveva ha
+    // gravita' 0,5, chi dichiara di non aver consumato nulla ha gravita' 1. Sugli
+    // altri controlli della regola vale 1, perche' li' il valore dichiarato non
+    // e' soltanto migliorato ma impossibile.
+    double gravita = 1.0;
 };
 
 /** Una misura gia' vista, conservata per riconoscere le contraddizioni. */
@@ -430,10 +437,19 @@ inline std::vector<EnergyOutcome> checkEnergy(EnergyObservedState& st, const Ene
             traffico = " [ascolto " + fmt(p.pMinW * dtRef / p.capacityJ * 100.0, 3) + "%, traffico "
                        + fmt(p.trafficMargin * (p.pMaxW * p.txTime(dtRef) + p.pRxW * p.rxTime(dtRef)) / p.capacityJ * 100.0, 3)
                        + "% con " + std::to_string(p.networkNodes) + " nodi e k=" + fmt(p.trafficMargin, 2) + "]";
+        // Frazione del calo obbligatorio non dichiarata: 0 se ha dichiarato
+        // tutto il dovuto, 1 se non ha dichiarato nessun consumo. Se ha
+        // dichiarato perfino un aumento la frazione resta tagliata a 1.
+        double mancante = 1.0;
+        if (richiesto > 0) {
+            mancante = (richiesto - caloRef) / richiesto;
+            if (mancante < 0) mancante = 0;
+            if (mancante > 1) mancante = 1;
+        }
         out.push_back({"calo minimo", e,
                        "da " + fmt(st.ref.pct, 2) + "% (" + fmt(st.ref.t) + " s) a " + fmt(s.pct, 2) + "% (" + fmt(s.t)
                        + " s), dt " + fmt(dtRef) + " s: calo " + fmt(caloRef, 3) + "% (minimo " + fmt(richiesto, 3) + "%)"
-                       + traffico});
+                       + traffico, mancante});
         st.ref = s;
     }
 

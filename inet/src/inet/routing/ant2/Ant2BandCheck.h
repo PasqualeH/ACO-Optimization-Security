@@ -115,11 +115,13 @@ struct BandSample
 
 struct BandCheckParams
 {
+    double tolTimbro = 1e-9;    // tolleranza nel confronto fra timbri
     double tolMbps = 1e-6;   // tolleranza sul confronto fra due bande massime
 };
 
 struct BandObservedState
 {
+    double ultimoTimbro = -1;   // ultima misura gia' conteggiata
     bool has = false;
     double prima = 0;          // prima banda massima dichiarata
     double primaT = -1;
@@ -147,6 +149,26 @@ inline std::vector<BandOutcome> checkBand(BandObservedState& st, const BandSampl
     if (s.t < 0)
         return out;
 
+    // Misura gia' vista: stesso timbro, oppure piu' vecchia dell'ultima.
+    //
+    // Lo stesso BANT arriva piu' volte, perche' viene inoltrato, e la stessa
+    // lettura puo' comparire in piu' messaggi. Senza questo filtro ogni copia
+    // verrebbe contata come un controllo a se', e la regola risulterebbe molto
+    // piu' frequente delle altre pur viaggiando negli stessi BANT: nelle misure
+    // dava 263 controlli per coppia osservatore-drone contro i 39 dell'energia,
+    // cioe' quasi sette volte, che sono esattamente le copie.
+    //
+    // Le regole 1 e 2 scartano gia' le misure ripetute allo stesso modo: qui
+    // mancava perche' prima del riferimento ad ancora il controllo si fermava da
+    // se' quando il valore era invariato, e quel ritorno anticipato faceva da
+    // filtro per caso.
+    if (st.has && s.t <= st.ultimoTimbro + p.tolTimbro) {
+        out.push_back({"banda massima", Esito::NON_APPLICABILE,
+                       "timbro " + fmt(s.t) + " s gia' visto: misura ripetuta"});
+        return out;
+    }
+    st.ultimoTimbro = s.t;
+
     if (!st.has) {
         st.has = true;
         st.prima = s.maxBand;
@@ -157,14 +179,40 @@ inline std::vector<BandOutcome> checkBand(BandObservedState& st, const BandSampl
                        + " s, diventa il riferimento"});
         return out;
     }
-    if (std::abs(s.maxBand - st.ultima) <= p.tolMbps)
-        return out;   // valore invariato: niente da contare
-
+    // IL RIFERIMENTO E' LA PRIMA DICHIARAZIONE E NON SI SPOSTA MAI.
+    //
+    // La versione precedente confrontava con l'ULTIMA dichiarazione e, se il
+    // valore era invariato, non registrava niente. Aveva due conseguenze, le
+    // stesse che l'ancora ha corretto nelle regole 2 e 3.
+    //
+    // La prima: un drone colto a cambiare la banda massima veniva punito UNA
+    // VOLTA e poi mai piu', perche' il riferimento si spostava sulla bugia e
+    // tutti i BANT successivi risultavano coerenti con essa. La bugia durava
+    // tutta la simulazione e il sistema la contava una volta.
+    //
+    // La seconda: un drone onesto produceva un solo esito in tutta la sua vita,
+    // quello della prima dichiarazione. La regola raccoglieva percio' un
+    // controllo concludente per coppia osservatore-drone, troppo pochi per
+    // qualunque rapporto, e nella metrica di fiducia veniva scartata insieme
+    // alla prova piu' pesante contro l'attaccante.
+    //
+    // Confrontando sempre con la prima dichiarazione, che nel codice del
+    // protocollo e' letta all'avvio e mai piu' modificata, ogni BANT produce un
+    // esito: superato se coincide, violato se no. Un drone che mente viene colto
+    // a ogni messaggio finche' mente, e la regola raccoglie tanti campioni
+    // quanti sono i BANT.
+    const bool coincide = std::abs(s.maxBand - st.prima) <= p.tolMbps;
+    st.ultima = s.maxBand;
+    if (coincide) {
+        out.push_back({"banda massima", Esito::SUPERATO,
+                       "dichiara " + fmt(s.maxBand) + " Mbps al timbro " + fmt(s.t)
+                       + " s, come alla prima dichiarazione del timbro " + fmt(st.primaT) + " s"});
+        return out;
+    }
     out.push_back({"banda massima", Esito::VIOLATO,
                    "dichiarava " + fmt(st.prima) + " Mbps dal timbro " + fmt(st.primaT)
                    + " s e ora dichiara " + fmt(s.maxBand) + " Mbps al timbro " + fmt(s.t)
                    + " s: la banda massima di un drone non cambia mai"});
-    st.ultima = s.maxBand;
     return out;
 }
 

@@ -34,6 +34,11 @@ void Ant2::applicaEsitiHop(HopObserved& o, const std::vector<HopOutcome>& esiti)
             case Esito::DUBBIO:   hopCheckDubbi++; break;
             default: break;
         }
+        // Metrica di fiducia: la gravita' e' la frazione di feromone rubata,
+        // calcolata dalla regola. I dubbi della catena restano fuori.
+        trustNota(o.nome, ant2trust::R_HOP,
+                  e.esito == Esito::SUPERATO || e.esito == Esito::VIOLATO,
+                  e.esito == Esito::VIOLATO, e.gravita);
         if (e.esito == Esito::SUPERATO && !hopCheckLogAll)
             continue;
         hopCheckLogFile() << simTime() << "  " << io << "  " << o.nome << "  "

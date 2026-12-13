@@ -3,3 +3,5 @@ out/
 *.vec
 *.sca
 .metadata/
+samples/sim_1/risultati_energia/
+ant2_percorsi_*.log

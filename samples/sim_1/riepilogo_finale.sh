@@ -1,11 +1,5 @@
 #!/bin/bash
-#
-# riepilogo_finale.sh - matrice regole/nodo e reclutamenti delle prove finali.
-#
-# Uso, dalla cartella samples/sim_1:
-#   bash riepilogo_finale.sh                  tutte le prove
-#   bash riepilogo_finale.sh TestFinaleOnesto una sola prova
-#
+# Matrice regole/nodo e reclutamenti delle prove finali.
 set -u
 
 DIR=${DIR:-risultati_energia}
@@ -14,7 +8,6 @@ ETICHETTE="r1_energia r2_posizione r3_disponib r4_aiuto r5_banda r0_impronta r6_
 
 CONFIGS="${*:-TestFinaleOnesto TestFinaleAttacchi}"
 
-# Nei registri delle regole il nodo osservato e' sempre il terzo campo.
 conta() {
     grep -h "$2" $1 2>/dev/null | grep -v '^#' | awk '{print $3}' | sort | uniq -c \
         | awk '{print $2" "$1}'
@@ -48,7 +41,6 @@ for C in $CONFIGS; do
 
         echo
         echo "  --- $ESITO, per nodo e per regola ---"
-        # I nodi si ordinano qui con sort: asorti esiste solo in gawk.
         NODI=$(awk '{print $1}' "$TMP" | sort -u \
             | awk '{n = $0; gsub(/[^0-9]/, "", n); if (n == "") n = 0;
                     if ($0 ~ /^adh\[/) printf "1 %05d %s\n", n, $0;
@@ -84,7 +76,6 @@ for C in $CONFIGS; do
 
     echo
     echo "  --- reclutamenti: chi ha chiesto aiuto e chi ha vinto ---"
-    # Il diario dello scenario riporta i nomi dei droni, non gli indirizzi.
     grep -h AIUTO "$DIR/$C"/ant2_scenario_*.log 2>/dev/null | grep -v '^#' | grep 'scelto' \
         | awk '{tempo = $1; chi = $2; sub(/.*\| scelto /, "");
                 printf "  t=%-9s %-9s chiede aiuto, vince %s\n", tempo, chi, $0}' \

@@ -113,6 +113,31 @@ struct Pending
     // da verificare: la colpa e' di chi lo ha scelto su dati vecchi, oppure il
     // drone ha mentito sulla disponibilita' ed e' gia' punito dalla regola 3.
     bool disponibileAlReq = true;
+    // Il drone ha prestato aiuto a QUALCUNO, in questa finestra, con uno
+    // spostamento che la regola 2 ha confermato lecito, anche se verso un
+    // richiedente diverso da quello di questa attesa.
+    //
+    // Serve perche' un drone puo' servire un reclutamento alla volta: appena
+    // accetta mette la disponibilita' a falsa e rifiuta le richieste successive
+    // limitandosi a inoltrarle. Quando due droni chiedono aiuto a poca distanza
+    // di tempo e scelgono entrambi lo stesso vincitore, perche' il secondo lo
+    // vede ancora disponibile nella propria tabella, nascono due attese ma il
+    // drone puo' onorarne una sola.
+    //
+    // La salvaguardia che guarda il reclutamento PRECEDENTE non basta a coprire
+    // il caso, per due ragioni. La prima: la regola 2, quando piu' REQ sono
+    // compatibili, conferma lo spostamento verso il piu' favorevole, e se quello
+    // non e' il primo in ordine di tempo l'attesa piu' vecchia resta scoperta.
+    // La seconda: l'attesa precedente puo' essere gia' stata risolta e rimossa
+    // dall'elenco quando questa scade, quindi la ricerca non la trova piu'.
+    // Nelle misure sullo scenario onesto questo produceva violazioni certe
+    // contro droni che si erano spostati regolarmente.
+    //
+    // Uno spostamento confermato verso chiunque spiega dunque perche' il drone
+    // non si e' mosso verso gli altri, ed e' un fatto osservato, non una
+    // congettura: senza di esso si condannerebbe un drone per aver fatto
+    // esattamente quello che il protocollo prevede.
+    bool aiutoPrestatoAdAltri = false;
     // L'attesa nasce da un REQ che chi controlla ha osservato di persona,
     // oppure da uno che gli ha riferito la GCS nel bollettino?
     //
@@ -136,6 +161,16 @@ struct Contesto
 {
     bool allaStazione = false;          // la posizione dichiarata e' la stazione di ricarica
     bool disponibileDichiarata = true;  // disponibilita' dichiarata nel BANT in esame
+    // Da quando chi controlla vede il drone impegnato, cioe' il timbro della
+    // misura in cui lo ha visto diventare non disponibile. Vale -1 se non lo ha
+    // mai visto impegnato.
+    //
+    // Serve a sapere A CHI attribuire la disponibilita' a falsa: e' l'indizio da
+    // cui si deduce che il drone ha accettato una richiesta, ma non dice quale.
+    // Se e' diventato impegnato PRIMA che arrivasse una richiesta piu' recente,
+    // allora l'impegno viene da questa; se lo e' diventato dopo, i due fatti non
+    // si possono distinguere.
+    double impegnatoDalTimbro = -1;
 };
 
 namespace detail {
@@ -176,8 +211,12 @@ inline void segnalaSpostamento(std::vector<Pending>& attese, uint32_t drone,
     for (auto& a : attese) {
         if (a.risolto || a.drone != drone)
             continue;
-        if (confermato && a.richiedente == richiedente)
-            a.spostamentoConfermato = true;
+        if (confermato) {
+            if (a.richiedente == richiedente)
+                a.spostamentoConfermato = true;
+            else
+                a.aiutoPrestatoAdAltri = true;
+        }
         if (anomalo)
             a.spostamentoAnomalo = true;
     }
@@ -237,6 +276,13 @@ inline std::vector<HelpOutcome> checkHelp(std::vector<Pending>& attese, uint32_t
         // colpa del drone. Il reclutamento precedente resta verificato per conto
         // proprio, quindi se e' quello che il drone non ha onorato viene contato
         // una volta, lì, e non due.
+        if (a.aiutoPrestatoAdAltri) {
+            out.push_back({"falso aiuto", Esito::NON_APPLICABILE,
+                           quando + ": nella stessa finestra ha prestato aiuto a un altro richiedente,"
+                           " con uno spostamento confermato dalla regola 2, e un drone puo' servire un"
+                           " reclutamento alla volta"});
+            continue;
+        }
         const Pending *precedente = nullptr;
         for (auto& b : attese)
             if (&b != &a && b.drone == drone && b.tReq < a.tReq)
@@ -260,6 +306,96 @@ inline std::vector<HelpOutcome> checkHelp(std::vector<Pending>& attese, uint32_t
                            quando + ": il suo spostamento e' gia' segnalato dalla regola 2, non si punisce due volte"});
             continue;
         }
+        // Reclutamento SUCCESSIVO ancora in corso.
+        //
+        // La disponibilita' messa a falsa e' l'indizio da cui si deduce che il
+        // drone ha accettato, ma non dice QUALE richiesta ha accettato. Se nel
+        // frattempo ne e' arrivata una piu' recente, la cui verifica e' ancora
+        // aperta, la disponibilita' a falsa puo' essere causata da quella: il
+        // drone riceve il REQ, mette subito la disponibilita' a falsa e si sposta
+        // soltanto recruitMoveDelay secondi dopo, quindi esiste una finestra in
+        // cui risulta impegnato e non ancora spostato.
+        //
+        // Nelle misure sullo scenario onesto questo produceva violazioni certe
+        // contro droni che si erano comportati correttamente. Un caso osservato:
+        // una richiesta ricevuta al secondo 27,095 con scadenza 31,095; il drone
+        // la ignora, viene reclutato da una seconda richiesta intorno al 32 e
+        // mette la disponibilita' a falsa; l'osservatore riceve la seconda
+        // richiesta al 32,516, verifica la prima al 32,565 trovando la
+        // disponibilita' a falsa e nessuno spostamento, e condanna; al 34,164 il
+        // drone si sposta e la regola 2 conferma che lo spostamento rispondeva
+        // alla SECONDA richiesta.
+        //
+        // La salvaguardia sul reclutamento precedente non copre il caso, perche'
+        // guarda indietro, e nemmeno quella sull'aiuto prestato ad altri, perche'
+        // al momento della condanna lo spostamento non e' ancora avvenuto.
+        const Pending *successivo = nullptr;
+        for (auto& b : attese)
+            // La richiesta successiva deve essere GIA' ARRIVATA nell'istante
+            // della verifica: una che arrivera' dopo non e' nota a chi controlla
+            // e non puo' spiegare niente. E la sua verifica deve essere ancora
+            // aperta, cioe' il suo spostamento puo' non essere ancora avvenuto.
+            if (&b != &a && !b.risolto && b.drone == drone
+                && b.tReq > a.tReq && b.tReq <= timbro + 1e-9 && b.istanteLimite > timbro)
+                if (successivo == nullptr || b.tReq < successivo->tReq)
+                    successivo = &b;
+        // Il reclutamento successivo scusa solo se non si riesce a stabilire a
+        // quale delle due richieste l'impegno sia dovuto, cioe' se il drone e'
+        // stato visto diventare impegnato DOPO l'arrivo della richiesta piu'
+        // recente. Se era gia' impegnato prima che quella arrivasse, l'impegno
+        // viene da questa richiesta e la condanna resta: essere reclutato dopo
+        // non giustifica il non avere aiutato prima.
+        // Il confronto con l'istante in cui la richiesta successiva e' arrivata a
+        // CHI CONTROLLA va preso con il margine del ritardo di rete, perche' il
+        // DRONE puo' averla ricevuta prima: il REQ si propaga per inondazione e
+        // il destinatario puo' trovarsi piu' vicino a chi lo ha mandato di
+        // quanto lo sia l'osservatore. Senza questo margine si conclude che
+        // l'impegno non puo' venire dalla richiesta nuova, perche' lo si e'
+        // visto nascere prima che quella arrivasse, mentre il drone la aveva
+        // gia' in mano. Nelle misure era la causa delle ultime violazioni certe
+        // contro droni onesti.
+        if (successivo && !c.disponibileDichiarata
+            && (c.impegnatoDalTimbro < 0
+                || c.impegnatoDalTimbro >= successivo->tReq - p.maxNetworkDelay - 1e-9)) {
+            out.push_back({"falso aiuto", Esito::NON_APPLICABILE,
+                           quando + ": risulta impegnato soltanto da " + fmt(c.impegnatoDalTimbro)
+                           + " s, dopo l'arrivo della richiesta del " + fmt(successivo->tReq)
+                           + " s la cui verifica e' ancora aperta: l'impegno puo' essere causato da"
+                           " quella e non da questa, e i due fatti non si possono distinguere"});
+            continue;
+        }
+
+        // Il timbro e la disponibilita' di un BANT NON sono contemporanei. Il
+        // timbro e' quello dell'ultima misura, la disponibilita' e' quella
+        // dell'istante in cui il messaggio parte, e fra i due possono passare
+        // alcuni secondi (nelle misure l'intervallo fra due timbri e' 2,59 s).
+        // Quindi un BANT che porta "non disponibile" con un timbro successivo al
+        // limite non dice che il drone fosse impegnato ENTRO il limite: dice
+        // soltanto che lo e' adesso, e l'impegno puo' essere nato dopo, per
+        // un'altra richiesta.
+        //
+        // Per attribuire l'indisponibilita' A QUESTA richiesta serve averla
+        // vista nascere entro il limite. Se chi controlla ha visto il drone
+        // diventare impegnato soltanto a un timbro successivo al limite, i due
+        // casi non si distinguono e il controllo non e' concludente.
+        //
+        // Non apre nessuna porta all'attaccante: chi accetta e non si sposta
+        // mette la disponibilita' a falsa nell'istante in cui accetta, cioe'
+        // entro il limite, che vale t_R + D + recruitMoveDelay. Nelle misure era
+        // la causa della condanna di adh[8], che era stato scelto da adh[3] al
+        // secondo 186,8, non aveva mai accettato quella richiesta, ed e' stato
+        // condannato su un BANT col timbro 192,98 la cui indisponibilita'
+        // nasceva dall'accettazione della richiesta di adh[9] al secondo 194,86,
+        // servita con uno spostamento al 195,86.
+        if (!c.disponibileDichiarata && c.impegnatoDalTimbro > a.istanteLimite + 1e-9) {
+            out.push_back({"falso aiuto", Esito::NON_APPLICABILE,
+                           quando + ": risulta impegnato soltanto dal timbro "
+                           + fmt(c.impegnatoDalTimbro) + " s, successivo al limite, quindi la sua"
+                           " indisponibilita' non e' attribuibile a questa richiesta: il BANT porta la"
+                           " disponibilita' dell'istante dell'invio e un timbro piu' vecchio"});
+            continue;
+        }
+
         if (!c.disponibileDichiarata) {
             // Si comporta come se avesse accettato, perche' ha messo la
             // disponibilita' a falsa, ma non si e' spostato. Le spiegazioni

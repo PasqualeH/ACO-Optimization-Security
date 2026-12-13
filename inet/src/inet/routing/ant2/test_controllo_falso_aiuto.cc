@@ -90,14 +90,24 @@ int main()
     }
     {
         // Lo spostamento confermato verso un ALTRO richiedente non chiude questa
-        // verifica come superata.
+        // verifica come superata, ma non la fa nemmeno condannare: un drone puo'
+        // servire un reclutamento alla volta, quindi essersi mosso verso
+        // qualcuno spiega perche' non si e' mosso verso gli altri.
+        //
+        // La versione precedente condannava, e nelle misure sullo scenario
+        // onesto produceva violazioni certe contro droni che si erano spostati
+        // regolarmente: succede quando due droni chiedono aiuto a poca distanza
+        // di tempo e scelgono lo stesso vincitore, e la regola 2 conferma lo
+        // spostamento verso il richiedente piu' favorevole invece che verso
+        // quello di questa attesa.
         std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 17.0, 1, true, p)};
         segnalaSpostamento(attese, VINCITORE, ALTRO, true, false);
         Contesto c;
         c.disponibileDichiarata = false;
         auto r = checkHelp(attese, VINCITORE, 21.5, c, p); stampa(r);
-        verifica(esitoDi(r) == Esito::VIOLATO,
-                 "spostamento verso un altro richiedente: non vale come aiuto a questo");
+        verifica(esitoDi(r) == Esito::NON_APPLICABILE,
+                 "aiuto prestato a un altro richiedente: NON_APPLICABILE, non si condanna chi ha servito"
+                 " un reclutamento");
     }
 
     std::printf("\n== Falso aiuto: accetta e non si sposta ==\n");
@@ -118,6 +128,51 @@ int main()
         auto r = checkHelp(attese, VINCITORE, 21.5, c, p); stampa(r);
         verifica(esitoDi(r) == Esito::VIOLATO,
                  "un reclutamento successivo non giustifica il non avere aiutato prima: VIOLATO");
+    }
+
+    std::printf("\n== Reclutamento successivo gia' arrivato (il caso di adh[10]) ==\n");
+    {
+        // Caso visto nello scenario onesto: adh[10] riceve una richiesta al
+        // secondo 27,095 e la ignora; intorno al 32 viene reclutato da una
+        // seconda richiesta e mette subito la disponibilita' a falsa;
+        // l'osservatore riceve la seconda al 32,516 e verifica la prima al
+        // 32,565, trovando la disponibilita' a falsa e nessuno spostamento. La
+        // disponibilita' a falsa e' causata dalla SECONDA richiesta, e lo
+        // spostamento avverra' al 34,164.
+        std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 27.095, 1, true, p),
+                                    nuovaAttesa(VINCITORE, ALTRO, 32.516, 2, true, p)};
+        Contesto c;
+        c.disponibileDichiarata = false;
+        c.impegnatoDalTimbro = 32.565;   // visto impegnato solo adesso, dopo la seconda richiesta
+        auto r = checkHelp(attese, VINCITORE, 32.565, c, p); stampa(r);
+        verifica(esitoDi(r) == Esito::NON_APPLICABILE,
+                 "impegnato solo dopo l'arrivo della seconda richiesta: NON_APPLICABILE, non si puo'"
+                 " attribuire l'impegno a questa");
+    }
+    {
+        // Lo stesso caso, ma il drone era GIA' visto impegnato prima che la
+        // seconda richiesta arrivasse: allora l'impegno viene dalla prima e la
+        // condanna resta.
+        std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 27.095, 1, true, p),
+                                    nuovaAttesa(VINCITORE, ALTRO, 32.516, 2, true, p)};
+        Contesto c;
+        c.disponibileDichiarata = false;
+        c.impegnatoDalTimbro = 28.5;     // impegnato da prima della seconda richiesta
+        auto r = checkHelp(attese, VINCITORE, 32.565, c, p); stampa(r);
+        verifica(esitoDi(r) == Esito::VIOLATO,
+                 "impegnato da prima della seconda richiesta: l'impegno viene dalla prima, VIOLATO");
+    }
+    {
+        // E una richiesta successiva che ARRIVERA' dopo la verifica non spiega
+        // niente, perche' chi controlla non la conosce ancora.
+        std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 17.0, 1, true, p),
+                                    nuovaAttesa(VINCITORE, ALTRO, 30.0, 2, true, p)};
+        Contesto c;
+        c.disponibileDichiarata = false;
+        c.impegnatoDalTimbro = 21.0;
+        auto r = checkHelp(attese, VINCITORE, 21.5, c, p); stampa(r);
+        verifica(esitoDi(r) == Esito::VIOLATO,
+                 "richiesta successiva non ancora arrivata: non spiega l'impegno, VIOLATO");
     }
 
     std::printf("\n== Reclutamento precedente in corso (il caso di adh[11]) ==\n");
@@ -283,6 +338,77 @@ int main()
         Contesto c; c.allaStazione = false; c.disponibileDichiarata = false;
         auto r = checkHelp(attese, 7, 20.0, c, p);
         verifica(esitoDi(r) == Esito::SUPERATO, "spostamento confermato: SUPERATO anche se riferito");
+    }
+
+    std::printf("\n== Timbro successivo al limite (il caso di adh[8]) ==\n");
+    {
+        // Caso visto nello scenario onesto a 300 s: adh[3] sceglie adh[8] al
+        // secondo 186,8 ma adh[8] non accetta mai quella richiesta. Al 194,86
+        // accetta quella di adh[9] e al 195,86 si sposta davvero. Il BANT che
+        // arriva agli osservatori al 195,4 porta "non disponibile" con il timbro
+        // 192,98: il timbro e' precedente all'accettazione, la disponibilita' e'
+        // quella dell'istante dell'invio. Senza la guardia quattordici
+        // osservatori condannavano adh[8] e la sua fiducia crollava a 0,5.
+        std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 186.802, 1, true, p)};
+        Contesto c;
+        c.disponibileDichiarata = false;
+        c.impegnatoDalTimbro = 192.984;   // visto impegnato solo dopo il limite 190,802
+        auto r = checkHelp(attese, VINCITORE, 192.984, c, p); stampa(r);
+        verifica(esitoDi(r) == Esito::NON_APPLICABILE,
+                 "impegnato da un timbro successivo al limite: NON_APPLICABILE, l'indisponibilita'"
+                 " non e' attribuibile a questa richiesta");
+    }
+    {
+        // L'attaccante vero non viene scusato: accetta e mette la disponibilita'
+        // a falsa nell'istante in cui accetta, quindi entro il limite.
+        std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 186.802, 1, true, p)};
+        Contesto c;
+        c.disponibileDichiarata = false;
+        c.impegnatoDalTimbro = 187.5;     // impegnato entro il limite 190,802
+        auto r = checkHelp(attese, VINCITORE, 192.984, c, p); stampa(r);
+        verifica(esitoDi(r) == Esito::VIOLATO,
+                 "impegnato entro il limite e nessuno spostamento: VIOLATO, l'attaccante resta colto");
+    }
+    {
+        // Timbro dell'impegno esattamente sul limite: appartiene alla finestra,
+        // quindi la condanna resta.
+        std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 186.802, 1, true, p)};
+        Contesto c;
+        c.disponibileDichiarata = false;
+        c.impegnatoDalTimbro = 190.802;
+        auto r = checkHelp(attese, VINCITORE, 192.984, c, p); stampa(r);
+        verifica(esitoDi(r) == Esito::VIOLATO,
+                 "impegno sul limite esatto: dentro la finestra, VIOLATO");
+    }
+    {
+        // Se chi controlla non ha mai visto il passaggio a impegnato, il campo
+        // vale -1 e la guardia non si applica: il comportamento di prima resta.
+        std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 186.802, 1, true, p)};
+        Contesto c;
+        c.disponibileDichiarata = false;
+        auto r = checkHelp(attese, VINCITORE, 192.984, c, p); stampa(r);
+        verifica(esitoDi(r) == Esito::VIOLATO,
+                 "passaggio a impegnato non osservato: la guardia non si applica, VIOLATO");
+    }
+
+    std::printf("\n== Chi non presta aiuto a nessuno resta condannato ==\n");
+    {
+        // La salvaguardia copre solo chi si e' mosso verso qualcuno. Un drone che
+        // accetta e non si muove affatto, che e' l'attacco del falso aiuto, non
+        // ha nessuno spostamento confermato e viene colto.
+        std::vector<Pending> attese{nuovaAttesa(VINCITORE, RICHIEDENTE, 17.0, 1, true, p),
+                                    nuovaAttesa(VINCITORE, ALTRO, 17.5, 2, true, p)};
+        Contesto c;
+        c.disponibileDichiarata = false;
+        auto r = checkHelp(attese, VINCITORE, 22.0, c, p); stampa(r);
+        int violati = 0, nonApp = 0;
+        for (auto& e : r) {
+            if (e.esito == Esito::VIOLATO) violati++;
+            else if (e.esito == Esito::NON_APPLICABILE) nonApp++;
+        }
+        verifica(violati == 1 && nonApp == 1,
+                 "due attese senza nessuno spostamento: la prima e' violata, la seconda e' scusata dal"
+                 " reclutamento precedente, quindi la colpa si conta una volta sola");
     }
 
     std::printf("\n%d test eseguiti, %d falliti\n", eseguiti, falliti);

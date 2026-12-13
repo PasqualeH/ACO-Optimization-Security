@@ -42,6 +42,7 @@
 #include "inet/routing/ant2/Ant2Trace.h"
 #include "inet/routing/ant2/Ant2DigestCheck.h"
 #include "inet/routing/ant2/Ant2HopCheck.h"
+#include "inet/routing/ant2/Ant2TrustCheck.h"
 
 #include <fstream>   // per il log su file del livello di sicurezza
 
@@ -250,6 +251,48 @@ class INET_API Ant2 : public RoutingProtocolBase, public cListener, public Netfi
     // arrivo di REQ, osservato di persona o pubblicato dalla GCS.
     void risolviDubbiPosizioneTutti();
     void positionCheckFinish();
+
+    // ----------------------------------------------------------------------
+    // Metrica di fiducia (Ant2Trust.cc, logica in Ant2TrustCheck.h)
+    //
+    // Trasforma gli esiti delle sette regole in un numero fra 0 e 1 per ogni
+    // drone osservato, e lo usa come fattore nel punteggio di reclutamento. La
+    // chiave e' il NOME del drone e non il suo indirizzo, perche' ogni nodo ne
+    // possiede tre e lo stesso drone comparirebbe come piu' droni distinti.
+    // ----------------------------------------------------------------------
+    // Divisione reale invece che intera nel termine degli hop del punteggio di
+    // reclutamento. Acceso per difetto: la formula del paper e' c1/H.
+    bool scoreHopReal = true;
+    bool trustEnabled = false;        // spenta per difetto: non altera gli scenari esistenti
+    bool trustLogAll = false;         // registra anche le finestre premiate
+    double trustWindowS = 40.0;       // ampiezza della finestra, il Delta
+    // Finestra propria di ogni regola, in secondi; zero significa "usa
+    // trustWindowS". Le sette regole raccolgono prove a ritmi molto diversi,
+    // quindi una finestra unica va tarata sulla piu' lenta e spreca le prove
+    // delle altre. Con una finestra per regola l'aggiornamento della fiducia
+    // avviene quando almeno una scade, e la combinazione usa solo quelle scadute.
+    double trustWindowRegolaS[ant2trust::R_NUMERO] = {0, 0, 0, 0, 0, 0, 0};
+    simtime_t trustProssimaChiusura[ant2trust::R_NUMERO];
+    ant2trust::TrustParams trustParams;
+    std::map<std::string, ant2trust::StatoFiducia> trustStato;
+    cMessage *trustWindowTimer = nullptr;
+    long trustFinestre = 0, trustFinestreVuote = 0, trustPunizioni = 0, trustPremi = 0;
+    // Quante volte la fiducia ha cambiato il vincitore di un reclutamento.
+    long trustVincitoriCambiati = 0;
+    // Fiducia usata nell'ultimo calcolo del punteggio, per indirizzo: serve solo
+    // al diario dello scenario, per far vedere quanto la fiducia ha pesato.
+    std::map<std::string, double> scenFiducia;
+
+    void trustNota(const std::string& nome, int regola, bool concludente, bool violato,
+                   double gravita = 1.0);
+    void trustNotaAddr(const Ipv4Address& src, int regola, bool concludente, bool violato,
+                       double gravita = 1.0);
+    double fiduciaDi(const std::string& nome) const;
+    double fiduciaDiAddr(const Ipv4Address& src) const;
+    void chiudiFinestreFiducia(const bool *chiude = nullptr);
+    void pianificaFinestraFiducia();
+    void trustFinish();
+    static std::ofstream& trustLogFile();
     static std::ofstream& positionCheckLogFile();
 
     // --- Regola 3 della metrica di trust: disponibilita' (Ant2AvailabilityCheck.h) ---
@@ -527,6 +570,14 @@ class INET_API Ant2 : public RoutingProtocolBase, public cListener, public Netfi
     void trafficEnergyAccumulate(RadioTrack& r);
     void trafficEnergyRecord(double residualJ);
     static std::ofstream& trafficEnergyLogFile();
+
+    // ---- Registrazione del percorso dei pacchetti utente (solo misura, parametro pathLog) ----
+    // Una riga per ogni attraversamento: raggruppando per identificatore
+    // d'albero del pacchetto si ottiene il percorso intero e i suoi salti.
+    bool pathLogEnabled = false;
+    std::vector<std::string> pathLogSources;   // prefissi dei mittenti da registrare; vuoto = tutti
+    bool pathLogInteressa(const std::string& mittente) const;
+    static std::ofstream& pathLogFile();
   public:
     using cListener::receiveSignal;
     virtual void receiveSignal(cComponent *source, simsignal_t signalID, intval_t value, cObject *details) override;

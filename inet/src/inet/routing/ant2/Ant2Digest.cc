@@ -150,6 +150,11 @@ void Ant2::digestApplicaEsiti(const Ipv4Address& src, DigestObserved& o,
         }
         if (e.controllo == "coerenza fra messaggi" && e.esito == Esito::VIOLATO)
             digestCheckViolatiLocali++;
+        // Metrica di fiducia: una lettura dichiarata in due modi diversi e' una
+        // bugia non graduabile, quindi gravita' massima.
+        trustNota(o.nome, ant2trust::R_IMPRONTA,
+                  e.esito == Esito::SUPERATO || e.esito == Esito::VIOLATO,
+                  e.esito == Esito::VIOLATO);
 
         // Annullamento degli esiti che le regole 1-5 avevano tratto da una
         // lettura che ora sappiamo falsificata. Non puo' avvantaggiare

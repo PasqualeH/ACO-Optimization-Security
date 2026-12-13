@@ -65,6 +65,22 @@ namespace ant2 {
 
 Define_Module(Ant2);
 
+/**
+ * Riporta un valore nell'intervallo [0,1].
+ *
+ * Serve ai quattro termini del punteggio di reclutamento. I valori da cui sono
+ * calcolati arrivano dai BANT, quindi li dichiara il drone osservato: senza un
+ * limite, un termine puo' uscire dall'intervallo previsto sia per come e'
+ * costruita la formula sia perche' qualcuno mente, e il punteggio supera il
+ * massimo di 1.
+ */
+static inline double limita01(double v)
+{
+    if (!(v > 0))   // copre anche il caso NaN
+        return 0;
+    return v > 1 ? 1 : v;
+}
+
 // Definizione dei membri statici usati dalle intestazioni dei file di output.
 std::string Ant2::secDescrizione;
 std::string Ant2::secTagFile;
@@ -101,6 +117,7 @@ Ant2::~Ant2()
     delete event;
     delete forwardList;
     cancelAndDelete(chargeDepartTimer);
+    cancelAndDelete(trustWindowTimer);
     cancelAndDelete(traceRoundTimer);
     cancelAndDelete(traceCloseTimer);
     cancelAndDelete(traceRetryTimer);
@@ -201,6 +218,22 @@ void Ant2::initialize(int stage)
         // Registrazione traffico/consumo (solo misura)
         trafficEnergyLogEnabled = par("trafficEnergyLog").boolValue();
 
+        // Registrazione del percorso dei pacchetti utente (solo misura)
+        pathLogEnabled = par("pathLog").boolValue();
+        {
+            // L'elenco dei mittenti da registrare arriva come stringa unica:
+            // lo spezzo sugli spazi e sulle virgole e tengo i pezzi non vuoti.
+            std::string elenco = par("pathLogSources").stdstringValue();
+            std::string pezzo;
+            for (char c : elenco + " ") {
+                if (c == ' ' || c == ',' || c == '\t') {
+                    if (!pezzo.empty()) pathLogSources.push_back(pezzo);
+                    pezzo.clear();
+                }
+                else pezzo += c;
+            }
+        }
+
         // Traceroute delle GCS (snapshot della rete)
         traceEnabled = par("traceEnabled").boolValue();
         traceStartTime = par("traceStartTime").doubleValueInUnit("s");
@@ -275,6 +308,64 @@ void Ant2::initialize(int stage)
         digestMaxRows = std::max(1, (int)par("digestMaxRows").intValue());
         digestMaxReqRows = std::max(1, (int)par("digestMaxReqRows").intValue());
         digestClusterFirst = par("digestClusterFirst").boolValue();
+
+        // Metrica di fiducia
+        scoreHopReal = par("scoreHopReal").boolValue();
+        trustEnabled = par("trustEnabled").boolValue();
+        trustLogAll = par("trustLogAll").boolValue();
+        trustWindowS = par("trustWindowS").doubleValue();
+        trustParams.fiduciaIniziale = par("trustInitial").doubleValue();
+        trustParams.minCampioni = std::max(1, (int)par("trustMinSamples").intValue());
+        trustParams.minCampioniRegola[ant2trust::R_BANDA] =
+                std::max(1, (int)par("trustMinSamplesBanda").intValue());
+        trustParams.minCampioniRegola[ant2trust::R_AIUTO] =
+                std::max(1, (int)par("trustMinSamplesAiuto").intValue());
+        trustParams.gravitaMinima = par("trustMinSeverity").doubleValue();
+        {
+            std::string comb = par("trustCombine").stdstringValue();
+            if (comb == "media")
+                trustParams.combinazione = ant2trust::Combinazione::MEDIA;
+            else if (comb == "massimo")
+                trustParams.combinazione = ant2trust::Combinazione::MASSIMO;
+            else if (comb == "indipendenti")
+                trustParams.combinazione = ant2trust::Combinazione::INDIPENDENTI;
+            else if (comb == "pesata")
+                trustParams.combinazione = ant2trust::Combinazione::PESATA;
+            else
+                throw cRuntimeError("Ant2: trustCombine deve essere indipendenti, media,"
+                                    " massimo o pesata");
+        }
+        {
+            std::string agg = par("trustUpdate").stdstringValue();
+            if (agg == "moltiplicativa")
+                trustParams.aggiornamento = ant2trust::Aggiornamento::MOLTIPLICATIVA;
+            else if (agg == "additiva")
+                trustParams.aggiornamento = ant2trust::Aggiornamento::ADDITIVA;
+            else
+                throw cRuntimeError("Ant2: trustUpdate deve essere moltiplicativa o additiva");
+        }
+        trustParams.zeroAssorbente = par("trustZeroAbsorbing").boolValue();
+        trustParams.rhoPunizione = par("trustRhoPunish").doubleValue();
+        trustParams.rhoPremio = par("trustRhoReward").doubleValue();
+        // Finestra propria di ogni regola: zero significa usare trustWindowS.
+        trustWindowRegolaS[ant2trust::R_ENERGIA] = par("trustWindowEnergia").doubleValue();
+        trustWindowRegolaS[ant2trust::R_POSIZIONE] = par("trustWindowPosizione").doubleValue();
+        trustWindowRegolaS[ant2trust::R_DISPONIBILITA] = par("trustWindowDisponibilita").doubleValue();
+        trustWindowRegolaS[ant2trust::R_AIUTO] = par("trustWindowAiuto").doubleValue();
+        trustWindowRegolaS[ant2trust::R_BANDA] = par("trustWindowBanda").doubleValue();
+        trustWindowRegolaS[ant2trust::R_IMPRONTA] = par("trustWindowImpronta").doubleValue();
+        trustWindowRegolaS[ant2trust::R_HOP] = par("trustWindowHop").doubleValue();
+        // I pesi delle sette regole, nell'ordine energia, posizione,
+        // disponibilita', aiuto, banda, impronta, hop.
+        trustParams.peso[ant2trust::R_ENERGIA] = par("trustWeightEnergia").doubleValue();
+        trustParams.peso[ant2trust::R_POSIZIONE] = par("trustWeightPosizione").doubleValue();
+        trustParams.peso[ant2trust::R_DISPONIBILITA] = par("trustWeightDisponibilita").doubleValue();
+        trustParams.peso[ant2trust::R_AIUTO] = par("trustWeightAiuto").doubleValue();
+        trustParams.peso[ant2trust::R_BANDA] = par("trustWeightBanda").doubleValue();
+        trustParams.peso[ant2trust::R_IMPRONTA] = par("trustWeightImpronta").doubleValue();
+        trustParams.peso[ant2trust::R_HOP] = par("trustWeightHop").doubleValue();
+        if (trustEnabled && trustWindowS > 0)
+            trustWindowTimer = new cMessage("trustWindowTimer");
         digestUnicast = par("digestUnicast").boolValue();
         digestMaxRowsCluster = std::max(1, (int)par("digestMaxRowsCluster").intValue());
         digestFullEveryRounds = std::max(1, (int)par("digestFullEveryRounds").intValue());
@@ -537,6 +628,32 @@ void Ant2::start()
     // Traceroute delle GCS: primo giro a traceStartTime
     if (traceEnabled && traceRoundTimer != nullptr && !traceRoundTimer->isScheduled())
         scheduleAt(std::max(simTime(), SimTime(traceStartTime)), traceRoundTimer);
+
+    // Metrica di fiducia: ogni regola ha la propria scadenza, la prima chiusura
+    // e' quella della regola piu' veloce.
+    if (trustWindowTimer != nullptr && !trustWindowTimer->isScheduled()) {
+        for (int i = 0; i < ant2trust::R_NUMERO; i++) {
+            const double d = trustWindowRegolaS[i] > 0 ? trustWindowRegolaS[i] : trustWindowS;
+            trustProssimaChiusura[i] = simTime() + d;
+        }
+        pianificaFinestraFiducia();
+    }
+}
+
+// Mette il timer sulla prima scadenza fra le sette regole.
+void Ant2::pianificaFinestraFiducia()
+{
+    if (trustWindowTimer == nullptr)
+        return;
+    simtime_t prossima = trustProssimaChiusura[0];
+    for (int i = 1; i < ant2trust::R_NUMERO; i++)
+        if (trustProssimaChiusura[i] < prossima)
+            prossima = trustProssimaChiusura[i];
+    if (prossima <= simTime())
+        prossima = simTime() + SimTime(1, SIMTIME_US);
+    if (trustWindowTimer->isScheduled())
+        cancelEvent(trustWindowTimer);
+    scheduleAt(prossima, trustWindowTimer);
 }
 
 void Ant2::finish()
@@ -582,6 +699,7 @@ void Ant2::finish()
     helpCheckFinish();
     bandCheckFinish();
     digestCheckFinish();
+    trustFinish();
     hopCheckFinish();
     if (energyCheckEnabled && !legacyEnergy)
         energyCheckLogFile();   // vedi la nota in positionCheckFinish()
@@ -763,6 +881,8 @@ void Ant2::stop()
 {
     scenStop();   // diario dello scenario
     cancelEvent(event);
+    if (trustWindowTimer != nullptr)
+        cancelEvent(trustWindowTimer);
     if (traceRoundTimer != nullptr)
         cancelEvent(traceRoundTimer);
     if (traceCloseTimer != nullptr)
@@ -1076,6 +1196,24 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
     if (msg == chargeDepartTimer) {
         // avviso gia' inviato: ora il drone va alla stazione
         departToChargingStation();
+    }
+
+    // Metrica di fiducia: chiusura periodica della finestra
+    if (msg == trustWindowTimer) {
+        // Chiudono le regole la cui finestra e' scaduta adesso; le altre
+        // continuano ad accumulare verso la propria scadenza.
+        bool chiude[ant2trust::R_NUMERO];
+        const simtime_t ora = simTime();
+        for (int i = 0; i < ant2trust::R_NUMERO; i++) {
+            chiude[i] = trustProssimaChiusura[i] <= ora;
+            if (chiude[i]) {
+                const double d = trustWindowRegolaS[i] > 0 ? trustWindowRegolaS[i] : trustWindowS;
+                trustProssimaChiusura[i] = ora + d;
+            }
+        }
+        chiudiFinestreFiducia(chiude);
+        pianificaFinestraFiducia();
+        return;
     }
 
     // Traceroute delle GCS
@@ -3200,10 +3338,17 @@ void Ant2::sendRecruiting()
             std::unordered_map<std::string, double> results;
 
             // weighted formula metric
-            double c1 = 0.25;  // Replace with actual value
-            double c2 = 0.25;  // Replace with actual value
-            double c3 = 0.25;  // Replace with actual value
-            double c4 = 1.25;  // Replace with actual value
+            //
+            // I quattro pesi valgono 0,25 come nella formula del paper: il
+            // quarto era rimasto a 1,25, quindi il termine della banda contava
+            // cinque volte gli altri tre e il punteggio superava 1 (un drone
+            // onesto arrivava a 1,16). Con tutti i pesi a 0,25 e i quattro
+            // termini normalizzati in [0,1] il punteggio sta in [0,1] e vale 1
+            // solo nel caso ideale.
+            double c1 = 0.25;
+            double c2 = 0.25;
+            double c3 = 0.25;
+            double c4 = 0.25;
 
 
 
@@ -3231,9 +3376,20 @@ void Ant2::sendRecruiting()
                     //int ID = entry.cluster_id;
 
                     // Normalize values
+                    //
+                    // Ogni termine viene riportato in [0,1]. Senza questo i
+                    // pesi a 0,25 non bastano a tenere il punteggio sotto 1,
+                    // perche' due termini sfondano da soli: quello del tempo
+                    // ogni volta che T_eff scende sotto T_min, cioe' per
+                    // qualunque drone a meno di 170 m con energia sopra il 70%,
+                    // e quello della banda perche' M_T/M_T_C non ha limite
+                    // superiore. Il limite serve anche contro le bugie: i valori
+                    // arrivano dai BANT, quindi li dichiara il drone osservato, e
+                    // un drone che dichiarasse 2 Mbps o il 150% di batteria
+                    // otterrebbe altrimenti piu' del massimo previsto.
                     double M_T_C =  1; // 1Mbps is the maximum thrughput of all cluster
-                    double energy_c = E / 100;
-                    double th_c = (1-(T/M_T))*(M_T/M_T_C);
+                    double energy_c = limita01(E / 100);
+                    double th_c = limita01((1-(T/M_T))*(M_T/M_T_C));
                     double T_eff;
 
                     if (E>70) {
@@ -3251,7 +3407,56 @@ void Ant2::sendRecruiting()
 
                     if (T_eff < T_max) {
                         // Calculate the result using the given formula
-                        double result = (c1 * (1 / H)) + (c2 * energy_c) + (c3 * ((T_max - T_eff) / (T_max - T_min))) + (c4 * th_c);
+                        // 1/H e' una divisione fra interi, quindi vale 1 per H=1
+                        // e esattamente 0 per H>=2: il termine degli hop e' di
+                        // fatto binario invece che proporzionale. E' un difetto
+                        // che viene dal codice originale e che lascio come sta,
+                        // perche' correggerlo cambierebbe le scelte di
+                        // reclutamento del protocollo e non solo l'intervallo del
+                        // punteggio. Il limite in [0,1] non lo altera.
+                        // Divisione reale o intera nel termine degli hop. La
+                        // formula del paper e' c1/H, cioe' un decadimento
+                        // continuo col numero di hop; nel codice era scritta
+                        // 1 / H con H intero, quindi valeva 1 per un hop e
+                        // esattamente 0 da due in su, rendendo il termine
+                        // binario e indistinguibili tutti i candidati oltre il
+                        // primo salto. Correggerla ha anche un effetto sulla
+                        // sicurezza: chi dichiara 1 hop invece di 2 guadagnava
+                        // l'intero peso del termine, mentre con la divisione
+                        // reale ne guadagna la metà. Il parametro permette di
+                        // confrontare i due comportamenti.
+                        const double hop_c = scoreHopReal ? limita01(1.0 / (double)H)
+                                                          : limita01(1 / H);
+                        const double tempo_c = limita01((T_max - T_eff) / (T_max - T_min));
+                        double result = (c1 * hop_c) + (c2 * energy_c) + (c3 * tempo_c) + (c4 * th_c);
+                        // Metrica di fiducia: il punteggio viene moltiplicato
+                        // per la fiducia che QUESTO nodo ha nel candidato. Con
+                        // i quattro termini in [0,1], i pesi a 0,25 e la fiducia
+                        // in (0,1], il punteggio resta in [0,1].
+                        //
+                        // Moltiplicare invece di sottrarre ha un vantaggio: la
+                        // punizione e' proporzionale a quanto il candidato
+                        // valeva, quindi un drone mediocre e disonesto non
+                        // scende sotto zero.
+                        //
+                        // Quanto allo zero, dipende dalla formula scelta con
+                        // trustUpdate. Con quella moltiplicativa la fiducia si
+                        // avvicina a zero senza raggiungerlo, quindi un candidato
+                        // conserva sempre un punteggio minuscolo ma positivo e non
+                        // viene mai escluso del tutto. Con quella additiva la
+                        // fiducia PUO' valere zero esatto, e allora il punteggio
+                        // del candidato e' zero: resta nella lista ma finisce
+                        // ultimo, e viene scelto solo se e' l'unico rimasto,
+                        // perche' il confronto piu' sotto parte da -1. La rete
+                        // quindi non si blocca in nessuno dei due casi, ma con
+                        // la formula additiva un drone azzerato e' escluso di
+                        // fatto per tutto il resto della simulazione, e se lo
+                        // zero e' assorbente lo e' in modo definitivo.
+                        if (trustEnabled) {
+                            const double f = fiduciaDiAddr(Ipv4Address(entry.destinationAddress.c_str()));
+                            scenFiducia[entry.destinationAddress] = f;
+                            result *= f;
+                        }
                         results[entry.destinationAddress] = result;
                         EV_INFO << "sssss " << entry.destinationAddress << " : " << result << endl;
                     }
@@ -4441,6 +4646,11 @@ void Ant2::checkEnergyRule(const Ipv4Address& src, double energy, const Coord& p
         if (esito.esito == ant2energy::Esito::SUPERATO) { o.superati++; energyCheckSuperati++; }
         else if (esito.esito == ant2energy::Esito::VIOLATO) { o.violati++; energyCheckViolati++; }
         else o.nonApplicabili++;
+        // Metrica di fiducia: solo gli esiti concludenti, con la gravita' che la
+        // regola ha calcolato (frazione del calo obbligatorio non dichiarata).
+        trustNota(o.nome, ant2trust::R_ENERGIA,
+                  esito.esito == ant2energy::Esito::SUPERATO || esito.esito == ant2energy::Esito::VIOLATO,
+                  esito.esito == ant2energy::Esito::VIOLATO, esito.gravita);
         if (esito.esito == ant2energy::Esito::VIOLATO || energyCheckLogAll)
             energyCheckLogFile() << simTime() << "  " << io << "  " << o.nome << "  " << esito.controllo
                                  << "  " << ant2energy::esitoStr(esito.esito) << "  " << esito.dettaglio << "\n";
@@ -4548,6 +4758,53 @@ void Ant2::receiveSignal(cComponent *source, simsignal_t signalID, cObject *obj,
         te_rxFrames++;
         te_rxBytes += packet->getByteLength();
     }
+}
+
+// Registrazione del percorso dei pacchetti utente (solo misura, parametro pathLog)
+
+bool Ant2::pathLogInteressa(const std::string& mittente) const
+{
+    if (pathLogSources.empty())
+        return true;                       // nessun filtro: registro tutti
+    for (const auto& prefisso : pathLogSources)
+        if (mittente.compare(0, prefisso.size(), prefisso) == 0)
+            return true;
+    return false;
+}
+
+std::ofstream& Ant2::pathLogFile()
+{
+    static std::ofstream log;
+    static int runAperta = -1;
+    int runCorrente = getEnvir()->getConfigEx()->getActiveRunNumber();
+    if (runAperta != runCorrente) {
+        if (log.is_open())
+            log.close();
+        log.open(nomeFileRun("ant2_percorsi", ".log"), std::ios::trunc);
+        runAperta = runCorrente;
+        log << "# Percorso dei pacchetti utente (solo misura, parametro pathLog)\n";
+        log << "# Una riga per ogni nodo attraversato da ogni pacchetto che non e' del protocollo.\n";
+        log << "# Raggruppando le righe per treeId si ricostruisce il percorso intero del pacchetto.\n";
+        log << "#   t        istante dell'attraversamento (s)\n";
+        log << "#   nodo     nome del nodo che il pacchetto sta attraversando\n";
+        log << "#   mitt     indirizzo IP del mittente\n";
+        log << "#   dest     indirizzo IP del destinatario\n";
+        log << "#   prec     salto precedente, ricavato dal MAC del frame ricevuto;\n";
+        log << "#            'locale' se il pacchetto non e' arrivato via radio da un altro drone\n";
+        log << "#   succ     prossimo salto letto dalla tabella IPv4 (la rotta che il feromone ha\n";
+        log << "#            installato); 'diretto' se la destinazione e' sulla stessa rete,\n";
+        log << "#            'nessuna_rotta' se la tabella non ha una rotta per quella destinazione\n";
+        log << "#   intf     interfaccia d'uscita della rotta (wlan0 = radio della FANET, ppp = cavo)\n";
+        log << "#   treeId   identificatore d'albero del pacchetto, costante attraverso gli\n";
+        log << "#            incapsulamenti: e' la chiave con cui si raggruppano le righe\n";
+        log << "#   byte     lunghezza del pacchetto\n";
+        log << "#   nome     nome del pacchetto\n";
+        log << "#   intfIn   interfaccia su cui il pacchetto e' ARRIVATO (wlan = radio,\n";
+        log << "#            ppp = cavo); 'nata_qui' se il pacchetto e' nato su questo nodo\n";
+        log << "#\n";
+        log << "# t nodo mitt dest prec succ intf treeId byte nome intfIn\n";
+    }
+    return log;
 }
 
 std::ofstream& Ant2::trafficEnergyLogFile()
@@ -4713,6 +4970,11 @@ INetfilter::IHook::Result Ant2::ensureRouteForDatagram(Packet *datagram)
         auto globalArp = check_and_cast<inet::GlobalArp*>(arpModule);
 
         //const MacAddress* senderMacAddress = nullptr;
+        // Salto precedente: lo ricavo dall'indirizzo MAC del mittente del
+        // frame appena ricevuto. Se il pacchetto non porta quell'etichetta non
+        // e' arrivato via radio da un altro drone: o e' nato qui, o e' entrato
+        // nella FANET da questo nodo attraverso il collegamento con la gNB.
+        std::string saltoPrecedente = "locale";
         auto macAddressTag = datagram->findTag<MacAddressInd>();
         if (macAddressTag) {
             const MacAddress senderMacAddress = macAddressTag->getSrcAddress();
@@ -4721,9 +4983,56 @@ INetfilter::IHook::Result Ant2::ensureRouteForDatagram(Packet *datagram)
             EV_INFO << "Sender IP address (previous hop): " << l3Address << endl;
             Ipv4Address gw = l3Address.toIpv4();
             std::string gateway = gw.str();
+            saltoPrecedente = gateway;
             handlePheromone(source_string, gateway);
         } else {
             EV_WARN << "No MAC address information available." << endl;
+        }
+
+        // Registrazione del percorso (solo misura: non cambia nulla del
+        // comportamento, scrive una riga e lascia passare il pacchetto).
+        if (pathLogEnabled && pathLogInteressa(source_string)) {
+            // Prossimo salto: lo leggo dalla tabella IPv4 vera, che e' quella
+            // che decidera' dove mandare il pacchetto subito dopo questo punto.
+            // Le rotte della FANET le ha installate computeBestNextHops() dal
+            // feromone, quindi questo campo dice quale scelta ha fatto il
+            // feromone per questo pacchetto su questo nodo.
+            std::string prossimoSalto = "nessuna_rotta";
+            std::string interfaccia = "-";
+            if (rt.getNullable() != nullptr) {
+                Ipv4Route *rotta = rt->findBestMatchingRoute(destAddr_1);
+                if (rotta != nullptr) {
+                    prossimoSalto = rotta->getGateway().isUnspecified()
+                                  ? std::string("diretto")
+                                  : rotta->getGateway().str();
+                    const char *nomeIntf = rotta->getInterfaceName();
+                    if (nomeIntf != nullptr && *nomeIntf != '\0')
+                        interfaccia = nomeIntf;
+                }
+            }
+            // Interfaccia d'ingresso: su quale interfaccia il pacchetto e'
+            // ARRIVATO, che e' cosa diversa da quella su cui uscira'. Serve a
+            // distinguere senza ambiguita' un salto via radio da uno via cavo:
+            // se un pacchetto arriva su wlan e' passato per l'aria, se arriva
+            // su ppp e' passato per un collegamento fisico.
+            std::string interfacciaIngresso = "nata_qui";
+            if (auto tagIn = datagram->findTag<InterfaceInd>()) {
+                if (ift.getNullable() != nullptr) {
+                    auto nic = ift->getInterfaceById(tagIn->getInterfaceId());
+                    if (nic != nullptr)
+                        interfacciaIngresso = nic->getInterfaceName();
+                    else
+                        interfacciaIngresso = "id_" + std::to_string(tagIn->getInterfaceId());
+                }
+            }
+            pathLogFile() << simTime() << "  " << host->getFullName()
+                          << "  " << source_string << "  " << destination_string
+                          << "  " << saltoPrecedente << "  " << prossimoSalto
+                          << "  " << interfaccia
+                          << "  " << datagram->getTreeId()
+                          << "  " << datagram->getByteLength()
+                          << "  " << packetName
+                          << "  " << interfacciaIngresso << "\n";
         }
 
 
