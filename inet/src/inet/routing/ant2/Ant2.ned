@@ -424,6 +424,39 @@ simple Ant2 like IManetRouting
         // ricevuti, tempi della radio in trasmissione/ricezione/canale occupato.
         bool trafficEnergyLog = default(false);
 
+        // ---- Correzioni del routing dei dati utente (P1-P5) ----
+        // Tutte spente di default: il protocollo resta quello di prima e le
+        // misure gia' fatte restano confrontabili. Si accendono dall'ini.
+        // P1: installa la rotta sull'interfaccia da cui il next hop e' stato
+        //     sentito (sulle GCS wlan[1] verso il satellite) invece che sempre wlan[0].
+        bool fixRouteInterface = default(false);
+        // P5: i pacchetti dati aggiungono +0.1 alla rotta VERSO LA LORO SORGENTE
+        //     (direzione inutile, comportamento originale). false = non lo fanno.
+        bool dataReversePheromone = default(true);
+        // P2-P3: un invio unicast che esaurisce i tentativi del MAC esclude il
+        //     vicino per linkBanTime (raddoppia a ogni ricaduta fino a linkBanMax)
+        //     e ne dimezza il feromone; la rotta viene ricalcolata subito.
+        bool linkFeedback = default(false);
+        double linkBanTime @unit(s) = default(2s);
+        double linkBanMax @unit(s) = default(30s);
+        double linkFailFactor = default(0.5);
+        // Il vicino viene escluso solo dopo linkFailThreshold invii falliti
+        // entro linkFailWindow: un singolo fallimento su un canale affollato
+        // (collisioni) non basta. 1 = comportamento della prima versione.
+        int linkFailThreshold = default(1);
+        double linkFailWindow @unit(s) = default(1s);
+        // Se tutti i vicini verso una destinazione sono esclusi si usa comunque
+        // il migliore di loro (true) invece di togliere la rotta (false, prima versione).
+        bool linkBanKeepLast = default(false);
+        // P4: la rotta IP verso una destinazione viene riscritta appena un
+        //     FANT/BANT cambia il next hop migliore, senza aspettare il timer di 5 s.
+        bool immediateRouteUpdate = default(false);
+        // P2: dopo un proprio spostamento (reclutamento, ricarica, ritorno) il
+        //     feromone imparato nella vecchia posizione viene moltiplicato per
+        //     moveDecay, cosi' la prima informazione nuova lo supera subito.
+        bool moveResetPheromone = default(false);
+        double moveDecay = default(0.01);
+
         // Registrazione del percorso dei pacchetti utente (solo misura, nessun
         // effetto sul protocollo). Con pathLog = true ogni nodo scrive una riga
         // nel file ant2_percorsi_*.log ogni volta che un pacchetto che non e'

@@ -1,5 +1,6 @@
 // General libraries
 #include "inet/routing/ant2/Ant2.h"
+#include "inet/linklayer/ieee80211/mac/Ieee80211Frame_m.h"
 #include "inet/common/IProtocolRegistrationListener.h"
 #include "inet/common/ModuleAccess.h"
 #include "inet/common/ProtocolTag_m.h"
@@ -151,6 +152,19 @@ void Ant2::initialize(int stage)
         energyManagement = check_and_cast<inet::power::SimpleEpEnergyManagement *>(getContainingNode(this)->getSubmodule("energyManagement"));
 
         routeLifetime = par("routeLifetime").doubleValue();
+        // Correzioni del routing dei dati utente (P1-P5)
+        fixRouteInterface = par("fixRouteInterface").boolValue();
+        dataReversePheromone = par("dataReversePheromone").boolValue();
+        linkFeedback = par("linkFeedback").boolValue();
+        linkBanTime = par("linkBanTime").doubleValueInUnit("s");
+        linkBanMax = par("linkBanMax").doubleValueInUnit("s");
+        linkFailFactor = par("linkFailFactor").doubleValue();
+        linkFailThreshold = par("linkFailThreshold").intValue();
+        linkFailWindow = par("linkFailWindow").doubleValueInUnit("s");
+        linkBanKeepLast = par("linkBanKeepLast").boolValue();
+        immediateRouteUpdate = par("immediateRouteUpdate").boolValue();
+        moveResetPheromone = par("moveResetPheromone").boolValue();
+        moveDecay = par("moveDecay").doubleValue();
         helloInterval = par("helloInterval");
 
         // NOTA per il livello di sicurezza: il caricamento delle chiavi NON puo'
@@ -438,6 +452,19 @@ void Ant2::start()
         throw cRuntimeError("DSDV has found %i 80211 interfaces", num_80211);
     }
 
+    // P2-P3: per sapere quando un invio unicast verso un vicino fallisce
+    // (il MAC esaurisce i tentativi) ci si iscrive agli scarti delle schede
+    // WiFi di questo nodo. Il segnale risale da wlan[i].mac.dcf a wlan[i].
+    if (linkFeedback) {
+        for (int i = 0; i < 8; i++) {
+            cModule *wlan = host->getSubmodule("wlan", i);
+            if (wlan == nullptr)
+                break;
+            if (!wlan->isSubscribed(packetDroppedSignal, this))
+                wlan->subscribe(packetDroppedSignal, this);
+        }
+    }
+
     // Aggiunto per il livello di sicurezza: caricamento chiavi (una tantum per nodo).
     // Va fatto QUI (in start(), non in initialize()) perche' e' il primo punto in
     // cui interface80211ptr e' garantito assegnato (vedi sopra) e quindi possiamo
@@ -664,6 +691,11 @@ void Ant2::finish()
     recordScalar("energiaFinalePercento", node_energy);
     recordScalar("ricaricheIniziate", ricaricheIniziate);
     recordScalar("ricaricheCompletate", ricaricheCompletate);
+    // Correzioni del routing dei dati utente
+    recordScalar("datiGuastiCollegamento", guastiCollegamento);
+    recordScalar("datiEsclusioniVicini", esclusioniVicini);
+    recordScalar("datiAggiornamentiImmediati", aggiornamentiImmediati);
+    recordScalar("datiResetDopoSpostamento", resetDopoSpostamento);
 
     // Regola 1: esiti dei controlli sull'energia eseguiti da questo nodo
     // (scalari) e riepilogo di rete per drone osservato (file di testo).
@@ -1434,6 +1466,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                         for (auto &entry : routingTable) {
                             if (entry.destinationAddress == src_string && entry.nextHop == nxt_string) {
                                 entry.pheromone += pheromoneValue; // Update pheromone value
+                                if (immediateRouteUpdate) aggiornaRottaPer(entry.destinationAddress);   // P4
                                 EV_INFO << "Updated pheromone value for destination: " << entry.destinationAddress
                                         << ", Next Hop: " << entry.nextHop
                                         << ", New Pheromone: " << entry.pheromone << "\n";
@@ -1445,6 +1478,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                             // Add the new entry to the table
                             RoutingTableEntry newEntry = {src_string, nxt_string, pheromoneValue};
                             routingTable.push_back(newEntry);
+                            if (immediateRouteUpdate) aggiornaRottaPer(src_string);   // P4
                             EV_INFO << "Added new entry to routing table: Destination: " << src_string << ", Next Hop: " << nxt_string << ", Pheromone: " << pheromoneValue << "\n";
                         }
                     }
@@ -1736,6 +1770,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                         for (auto &entry : routingTable) {
                             if (entry.destinationAddress == src_string && entry.nextHop == nxt_string) {
                                 entry.pheromone += pheromoneValue; // Update pheromone value
+                                if (immediateRouteUpdate) aggiornaRottaPer(entry.destinationAddress);   // P4
                                 EV_INFO << " Updated pheromone value for destination: " << entry.destinationAddress
                                         << ", Next Hop: " << entry.nextHop
                                         << ", New Pheromone: " << entry.pheromone << "\n";
@@ -1748,6 +1783,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                             // Add the new entry to the routing table
                             RoutingTableEntry newEntry = {src_string, nxt_string, pheromoneValue};
                             routingTable.push_back(newEntry);
+                            if (immediateRouteUpdate) aggiornaRottaPer(src_string);   // P4
                             EV_INFO << "Added new entry to routing table: Destination: " << src_string << ", Next Hop: " << nxt_string << ", Pheromone: " << pheromoneValue << "\n";
                         }
 
@@ -1925,6 +1961,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                         for (auto &entry : routingTable) {
                             if (entry.destinationAddress == src_string && entry.nextHop == nxt_string) {
                                 entry.pheromone += pheromoneValue; // Update pheromone value
+                                if (immediateRouteUpdate) aggiornaRottaPer(entry.destinationAddress);   // P4
                                 EV_INFO << "Updated pheromone value for destination: " << entry.destinationAddress
                                         << ", Next Hop: " << entry.nextHop
                                         << ", New Pheromone: " << entry.pheromone << "\n";
@@ -1937,6 +1974,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                             // Add the new entry to the table
                             RoutingTableEntry newEntry = {src_string, nxt_string, pheromoneValue};
                             routingTable.push_back(newEntry);
+                            if (immediateRouteUpdate) aggiornaRottaPer(src_string);   // P4
                             EV_INFO << "Added new entry to routing table: Destination: " << src_string << ", Next Hop: " << nxt_string << ", Pheromone: " << pheromoneValue << "\n";
                         }
                     }
@@ -2199,6 +2237,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                         for (auto &entry : routingTable) {
                             if (entry.destinationAddress == src_string && entry.nextHop == nxt_string) {
                                 entry.pheromone += pheromoneValue; // Update pheromone value
+                                if (immediateRouteUpdate) aggiornaRottaPer(entry.destinationAddress);   // P4
                                 EV_INFO << "Updated pheromone value for destination: " << entry.destinationAddress
                                         << ", Next Hop: " << entry.nextHop
                                         << ", New Pheromone: " << entry.pheromone << "\n";
@@ -2210,6 +2249,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                             // Add the new entry to the table
                             RoutingTableEntry newEntry = {src_string, nxt_string, pheromoneValue};
                             routingTable.push_back(newEntry);
+                            if (immediateRouteUpdate) aggiornaRottaPer(src_string);   // P4
                             EV_INFO << "Added new entry to routing table: Destination: " << src_string << ", Next Hop: " << nxt_string << ", Pheromone: " << pheromoneValue << "\n";
                         }
                     }
@@ -2567,6 +2607,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                         for (auto &entry : routingTable) {
                             if (entry.destinationAddress == src_string && entry.nextHop == nxt_string) {
                                 entry.pheromone += pheromoneValue; // Update pheromone value
+                                if (immediateRouteUpdate) aggiornaRottaPer(entry.destinationAddress);   // P4
                                 EV_INFO << "Updated pheromone value for destination: " << entry.destinationAddress
                                         << ", Next Hop: " << entry.nextHop
                                         << ", New Pheromone: " << entry.pheromone << "\n";
@@ -2579,6 +2620,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                             // Add the new entry to the routing table
                             RoutingTableEntry newEntry = {src_string, nxt_string, pheromoneValue};
                             routingTable.push_back(newEntry);
+                            if (immediateRouteUpdate) aggiornaRottaPer(src_string);   // P4
                             EV_INFO << "Added new entry to routing table: Destination: " << src_string << ", Next Hop: " << nxt_string << ", Pheromone: " << pheromoneValue << "\n";
                         }
 
@@ -2761,6 +2803,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                         for (auto &entry : routingTable) {
                             if (entry.destinationAddress == src_string && entry.nextHop == nxt_string) {
                                 entry.pheromone += pheromoneValue; // Update pheromone value
+                                if (immediateRouteUpdate) aggiornaRottaPer(entry.destinationAddress);   // P4
                                 EV_INFO << "Updated pheromone value for destination: " << entry.destinationAddress
                                         << ", Next Hop: " << entry.nextHop
                                         << ", New Pheromone: " << entry.pheromone << "\n";
@@ -2772,6 +2815,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                             // Add the new entry to the table
                             RoutingTableEntry newEntry = {src_string, nxt_string, pheromoneValue};
                             routingTable.push_back(newEntry);
+                            if (immediateRouteUpdate) aggiornaRottaPer(src_string);   // P4
                             EV_INFO << "Added new entry to routing table: Destination: " << src_string << ", Next Hop: " << nxt_string << ", Pheromone: " << pheromoneValue << "\n";
                         }
                     }
@@ -3117,6 +3161,9 @@ void Ant2::computeBestNextHops() {
 
         // Compute probabilities and determine the best next hop
         for (const auto& entry : entries) {
+            // P2-P3: un vicino escluso dopo un invio fallito non puo' essere scelto
+            if (linkFeedback && vicinoEscluso(entry.nextHop))
+                continue;
             // CORREZIONE (bug preesistente): se sumProbabilities e' 0 - cioe' se
             // tutti i feromoni verso questa destinazione si sono azzerati - la
             // divisione produce NaN. In C++ ogni confronto con NaN e' falso,
@@ -3140,9 +3187,26 @@ void Ant2::computeBestNextHops() {
         // Ulteriore rete di sicurezza: se per qualunque ragione non e' stato
         // selezionato alcun next hop (lista vuota, valori non finiti), si salta
         // questa destinazione invece di inserire una stringa vuota.
+        // P3 (seconda versione): se tutti i vicini verso questa destinazione sono
+        // esclusi si usa comunque il migliore di loro. Toglierne la rotta
+        // farebbe scartare TUTTI i pacchetti (NO_ROUTE_FOUND) anche quando il
+        // collegamento perde solo una parte dei frame.
+        if (bestNextHop.empty() && linkFeedback && linkBanKeepLast) {
+            double massimo = -1;
+            for (const auto& entry : entries)
+                if (entry.pheromone > massimo) {
+                    massimo = entry.pheromone;
+                    bestNextHop = entry.nextHop;
+                }
+        }
         if (bestNextHop.empty()) {
             EV_WARN << "Ant2: nessun next hop valido per la destinazione "
                     << destination << ", voce ignorata" << endl;
+            // P2-P3: se tutti i vicini verso questa destinazione sono esclusi,
+            // la vecchia rotta IP va tolta: altrimenti i pacchetti continuano a
+            // finire verso un vicino che non risponde.
+            if (linkFeedback)
+                rimuoviRottePer(Ipv4Address(destination.c_str()));
             continue;
         }
 
@@ -3208,7 +3272,7 @@ void Ant2::computeBestNextHops() {
             route->setDestination(Ipv4Address(destination.c_str()));
             route->setNetmask(netmask);
             route->setGateway(Ipv4Address(nextHop.c_str()));
-            route->setInterface(interface80211ptr);
+            route->setInterface(interfacciaVerso(nextHop));   // P1
             route->setMetric(int(1));
             route->setExpiryTime(simTime() + routeLifetime);
             rt->addRoute(route);
@@ -3224,7 +3288,7 @@ void Ant2::computeBestNextHops() {
             route->setDestination(Ipv4Address(destination.c_str()));
             route->setNetmask(netmask);
             route->setGateway(Ipv4Address(nextHop.c_str()));
-            route->setInterface(interface80211ptr);
+            route->setInterface(interfacciaVerso(nextHop));   // P1
             route->setMetric(int(1));
             route->setExpiryTime(simTime() + routeLifetime);
 
@@ -3637,6 +3701,7 @@ void Ant2::moveUav()
 
     scenSpostamento(node_position, newPosition1);   // diario dello scenario
     mobility->setPosition(newPosition1);  // Manually set position
+    dopoSpostamentoProprio();   // P2
     allowed_accept_request = false;
     allowed_send_request = true;
 }
@@ -3647,6 +3712,7 @@ void Ant2::moveUav_charge()
     scenRicarica();   // diario dello scenario
     Coord newPosition1 = Coord(1000, 1000, 50);
     mobility->setPosition(newPosition1);  // Manually set position
+    dopoSpostamentoProprio();   // P2
     allowed_accept_request = false;
 }
 
@@ -4678,6 +4744,7 @@ void Ant2::departToChargingStation()
         return;
     scenRicarica();   // diario dello scenario
     mobility->setPosition(chargingStation);
+    dopoSpostamentoProprio();   // P2
     chargingGenerator->setCharging(true);
     ricaricheIniziate++;
     EV_INFO << "Ant2/energia: energia " << node_energy << "%, drone alla stazione "
@@ -4744,6 +4811,14 @@ void Ant2::receiveSignal(cComponent *source, simsignal_t signalID, cObject *obj,
     auto packet = dynamic_cast<Packet *>(obj);
     if (packet == nullptr)
         return;
+    // P2-P3: un frame unicast scartato perche' il MAC ha esaurito i tentativi
+    // dice che il collegamento verso quel vicino, adesso, non funziona.
+    if (signalID == packetDroppedSignal) {
+        auto *det = dynamic_cast<PacketDropDetails *>(details);
+        if (linkFeedback && det != nullptr && det->getReason() == RETRY_LIMIT_REACHED)
+            segnalaGuastoCollegamento(packet);
+        return;
+    }
     bool nostro = false;
     for (auto& r : radioTracks)
         if (r.radio == source)
@@ -4908,6 +4983,7 @@ void Ant2::manageCharging(bool acceptBefore, bool sendBefore)
             // di prima e ripristino di disponibilita' e permesso di chiedere aiuto
             chargingGenerator->setCharging(false);
             mobility->setPosition(preChargePosition);
+            dopoSpostamentoProprio();   // P2
             allowed_accept_request = preChargeAccept;
             allowed_send_request = preChargeSend;
             ricaricheCompletate++;
@@ -4984,7 +5060,10 @@ INetfilter::IHook::Result Ant2::ensureRouteForDatagram(Packet *datagram)
             Ipv4Address gw = l3Address.toIpv4();
             std::string gateway = gw.str();
             saltoPrecedente = gateway;
-            handlePheromone(source_string, gateway);
+            // P5: con dataReversePheromone = false i dati non rinforzano piu' la
+            // rotta verso la propria sorgente (direzione mai usata dal traffico).
+            if (dataReversePheromone)
+                handlePheromone(source_string, gateway);
         } else {
             EV_WARN << "No MAC address information available." << endl;
         }
@@ -5044,7 +5123,10 @@ INetfilter::IHook::Result Ant2::ensureRouteForDatagram(Packet *datagram)
 void Ant2::handlePheromone(std::string src, std::string gw)
 {
 
-    double pheromoneValue;
+    // P5 (correzione sempre attiva): la variabile non era inizializzata e la
+    // nuova voce nasceva con un residuo di memoria (es. 3.7e-62). Il valore
+    // inteso e' il primo incremento, 0.1.
+    double pheromoneValue = 0.1;
     /////////// routing table update /////////////
     bool entryExists = false;
 
@@ -5080,6 +5162,199 @@ void Ant2::handlePheromone(std::string src, std::string gw)
     }
 }
 ///////////////////
+
+
+// ============================================================================
+// Correzioni del routing dei dati utente (P1-P5)
+// Documento: correzioni_routing_dati (spiega problema, causa e correzione).
+// ============================================================================
+
+// P1 - Interfaccia su cui installare la rotta verso un next hop.
+// noteNeighborInterface() registra, per ogni messaggio di controllo ricevuto,
+// su quale interfaccia si e' sentito il mittente. Il next hop di una voce del
+// feromone e' proprio quel mittente (campo "next" del FANT/BANT, che coincide
+// con l'indirizzo dell'interfaccia da cui e' partito). Sulle GCS questo porta
+// le rotte imparate dal satellite su wlan[1] invece che su wlan[0].
+NetworkInterface *Ant2::interfacciaVerso(const std::string& nextHop)
+{
+    if (!fixRouteInterface)
+        return interface80211ptr;
+    try {
+        auto it = traceNeighborIf.find(Ipv4Address(nextHop.c_str()).getInt());
+        if (it != traceNeighborIf.end()) {
+            NetworkInterface *ie = ift->getInterfaceById(it->second);
+            if (ie != nullptr && ie->isWireless())
+                return ie;
+        }
+    }
+    catch (std::exception& e) {
+        // indirizzo non valido: si resta sull'interfaccia di sempre
+    }
+    return interface80211ptr;
+}
+
+// P2-P3 - Un vicino e' escluso se l'ultimo invio verso di lui e' fallito da
+// meno del tempo di esclusione.
+bool Ant2::vicinoEscluso(const std::string& nextHop) const
+{
+    auto it = statoVicini.find(nextHop);
+    return it != statoVicini.end() && it->second.banditoFino > simTime();
+}
+
+// Toglie dalla tabella IP le rotte di Ant2 verso una destinazione (le rotte
+// statiche del file di configurazione non vengono toccate).
+void Ant2::rimuoviRottePer(const Ipv4Address& destinazione)
+{
+    std::vector<Ipv4Route *> daTogliere;
+    for (int i = 0; i < rt->getNumRoutes(); ++i) {
+        Ipv4Route *r = rt->getRoute(i);
+        if (r != nullptr && r->getDestination() == destinazione && dynamic_cast<AntIpv4Route *>(r) != nullptr)
+            daTogliere.push_back(r);
+    }
+    for (Ipv4Route *r : daTogliere)
+        rt->deleteRoute(r);
+}
+
+// Scrive nella tabella IP la rotta verso una destinazione, come fa
+// computeBestNextHops() (stessa netmask, metrica e scadenza).
+void Ant2::installaRotta(const std::string& destinazione, const std::string& nextHop)
+{
+    Ipv4Address d(destinazione.c_str());
+    std::vector<Ipv4Route *> daTogliere;
+    for (int i = 0; i < rt->getNumRoutes(); ++i) {
+        Ipv4Route *r = rt->getRoute(i);
+        if (r != nullptr && r->getDestination() == d)
+            daTogliere.push_back(r);
+    }
+    for (Ipv4Route *r : daTogliere)
+        rt->deleteRoute(r);
+    AntIpv4Route *route = new AntIpv4Route();
+    route->setDestination(d);
+    route->setNetmask(Ipv4Address::ALLONES_ADDRESS);
+    route->setGateway(Ipv4Address(nextHop.c_str()));
+    route->setInterface(interfacciaVerso(nextHop));
+    route->setMetric(1);
+    route->setExpiryTime(simTime() + routeLifetime);
+    rt->addRoute(route);
+}
+
+// P4 - Riscrive subito la rotta verso una destinazione se il next hop migliore
+// (feromone massimo fra i vicini non esclusi) non e' quello installato.
+// Viene chiamata dopo ogni aggiornamento del feromone dovuto a un FANT o a un
+// BANT, quindi un percorso nuovo migliore entra in uso nello stesso istante
+// in cui viene scoperto, invece che al giro successivo del timer (fino a 5 s).
+void Ant2::aggiornaRottaPer(const std::string& destinazione)
+{
+    std::string migliore;
+    double massimo = -1;
+    for (const auto& e : routingTable) {
+        if (e.destinationAddress != destinazione)
+            continue;
+        if (linkFeedback && vicinoEscluso(e.nextHop))
+            continue;
+        if (e.pheromone > massimo) {
+            massimo = e.pheromone;
+            migliore = e.nextHop;
+        }
+    }
+    if (migliore.empty() && linkFeedback && linkBanKeepLast) {
+        // tutti esclusi: si usa comunque il migliore (vedi computeBestNextHops)
+        for (const auto& e : routingTable)
+            if (e.destinationAddress == destinazione && e.pheromone > massimo) {
+                massimo = e.pheromone;
+                migliore = e.nextHop;
+            }
+    }
+    if (migliore.empty())
+        return;
+    Ipv4Address d(destinazione.c_str());
+    Ipv4Address g(migliore.c_str());
+    NetworkInterface *ie = interfacciaVerso(migliore);
+    for (int i = 0; i < rt->getNumRoutes(); ++i) {
+        Ipv4Route *r = rt->getRoute(i);
+        if (r != nullptr && r->getDestination() == d && dynamic_cast<AntIpv4Route *>(r) != nullptr
+            && r->getGateway() == g && r->getInterface() == ie)
+            return;   // gia' giusta: non si tocca (nemmeno la scadenza)
+    }
+    installaRotta(destinazione, migliore);
+    aggiornamentiImmediati++;
+}
+
+// P2-P3 - Il MAC ha scartato un frame unicast dopo aver esaurito i tentativi:
+// il collegamento verso quel vicino, adesso, non regge i dati. Il vicino viene
+// escluso per un tempo che raddoppia a ogni ricaduta, il feromone delle rotte
+// che passano da lui scende, e le rotte vengono ricalcolate subito.
+void Ant2::segnalaGuastoCollegamento(Packet *frame)
+{
+    MacAddress destinatario;
+    try {
+        const auto& h = frame->peekAtFront<ieee80211::Ieee80211DataOrMgmtHeader>();
+        destinatario = h->getReceiverAddress();
+    }
+    catch (std::exception& e) {
+        return;   // non e' un frame dati/gestione leggibile
+    }
+    if (destinatario.isUnspecified() || destinatario.isMulticast() || destinatario.isBroadcast())
+        return;
+    cModule *ipv4Module = host->getSubmodule("ipv4");
+    auto *arp = ipv4Module ? dynamic_cast<GlobalArp *>(ipv4Module->getSubmodule("arp")) : nullptr;
+    if (arp == nullptr)
+        return;
+    L3Address l3 = arp->getL3AddressFor(destinatario);
+    if (l3.isUnspecified())
+        return;
+    std::string vicino = l3.toIpv4().str();
+
+    guastiCollegamento++;
+    StatoVicino& st = statoVicini[vicino];
+    st.ultimoGuasto = simTime();
+    if (st.banditoFino > simTime())
+        return;   // gia' escluso: i frame ancora in coda verso di lui falliscono, non serve altro
+
+    // Soglia: servono linkFailThreshold guasti entro linkFailWindow. Su un
+    // canale affollato un frame ogni tanto si perde per collisione anche se il
+    // vicino e' raggiungibile; un vicino uscito di portata invece fa fallire
+    // tutti i frame, quindi la soglia viene raggiunta in pochi millisecondi.
+    if (st.inizioFinestra < SIMTIME_ZERO || (simTime() - st.inizioFinestra).dbl() > linkFailWindow) {
+        st.inizioFinestra = simTime();
+        st.guastiFinestra = 0;
+    }
+    st.guastiFinestra++;
+    if (st.guastiFinestra < linkFailThreshold)
+        return;
+    st.guastiFinestra = 0;
+    st.inizioFinestra = -1;
+
+    for (auto& e : routingTable)
+        if (e.nextHop == vicino)
+            e.pheromone *= linkFailFactor;
+
+    // ricaduta: una nuova esclusione entro linkBanMax dalla precedente la raddoppia
+    bool ricaduta = st.ultimaEsclusione >= SIMTIME_ZERO && (simTime() - st.ultimaEsclusione).dbl() < linkBanMax;
+    st.ultimaEsclusione = simTime();
+    st.colpi = ricaduta ? st.colpi + 1 : 1;
+    double durata = std::min(linkBanTime * std::pow(2.0, st.colpi - 1), linkBanMax);
+    st.banditoFino = simTime() + durata;
+    esclusioniVicini++;
+    EV_WARN << "Ant2: invio verso " << vicino << " fallito, vicino escluso per " << durata
+            << " s (ricaduta " << st.colpi << ")" << endl;
+    computeBestNextHops();
+}
+
+// P2 - Dopo un proprio spostamento i next hop imparati nella vecchia
+// posizione non sono piu' affidabili. Il loro feromone viene ridotto (non
+// cancellato: se non arriva niente di nuovo restano l'unica scelta), cosi'
+// il primo FANT/BANT ricevuto nella nuova posizione li supera subito.
+void Ant2::dopoSpostamentoProprio()
+{
+    if (!moveResetPheromone)
+        return;
+    for (auto& e : routingTable)
+        e.pheromone *= moveDecay;
+    statoVicini.clear();   // le esclusioni riguardavano i collegamenti della vecchia posizione
+    resetDopoSpostamento++;
+    computeBestNextHops();
+}
 
 } // namespace inet
 

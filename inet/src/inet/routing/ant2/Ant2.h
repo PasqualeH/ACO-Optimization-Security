@@ -93,6 +93,10 @@ namespace ant2 {
  */
 class INET_API Ant2 : public RoutingProtocolBase, public cListener, public NetfilterBase::HookBase
 {
+    // Osservatore dei pacchetti dati (Ant2DataObserver.cc): legge in sola
+    // lettura la tabella dei feromoni e x2ppp_address, non modifica nulla.
+    friend class Ant2DataObserver;
+
   private:
     struct ForwardEntry {
         cMessage *event = nullptr;
@@ -152,6 +156,42 @@ class INET_API Ant2 : public RoutingProtocolBase, public cListener, public Netfi
 
     // Added to store the physical interface connected to access the 5G CN
     Ipv4Address x2ppp_address =  Ipv4Address::UNSPECIFIED_ADDRESS;
+
+    // ---- Correzioni del routing dei dati utente (P1-P5, vedi Ant2.ned) ----
+    // Ogni correzione ha il suo interruttore; con i valori di default il
+    // protocollo si comporta come prima (salvo l'inizializzazione del +0.1).
+    bool fixRouteInterface = false;      // P1: rotta sull'interfaccia del vicino
+    bool dataReversePheromone = true;    // P5: +0.1 dei dati verso la sorgente (vecchio)
+    bool linkFeedback = false;           // P2-P3: invio fallito -> vicino escluso
+    double linkBanTime = 2;              // s, prima esclusione di un vicino
+    double linkBanMax = 30;              // s, esclusione massima (raddoppia a ogni ricaduta)
+    double linkFailFactor = 0.5;         // feromone moltiplicato a ogni invio fallito
+    int linkFailThreshold = 1;           // invii falliti necessari per escludere il vicino
+    double linkFailWindow = 1;           // ... entro questa finestra (s)
+    bool linkBanKeepLast = false;        // tutti esclusi: usa comunque il migliore
+    bool immediateRouteUpdate = false;   // P4: rotta riscritta appena cambia il feromone
+    bool moveResetPheromone = false;     // P2: dopo un proprio spostamento il feromone vecchio scende
+    double moveDecay = 0.01;             // fattore applicato al feromone dopo lo spostamento
+    struct StatoVicino {
+        simtime_t banditoFino = 0;       // fino a quando il vicino e' escluso
+        simtime_t ultimoGuasto = -1;     // ultimo invio fallito verso di lui
+        int colpi = 0;                   // ricadute consecutive (raddoppiano l'esclusione)
+        simtime_t ultimaEsclusione = -1; // inizio dell'ultima esclusione
+        simtime_t inizioFinestra = -1;   // primo guasto della finestra in corso
+        int guastiFinestra = 0;          // guasti contati nella finestra in corso
+    };
+    std::map<std::string, StatoVicino> statoVicini;
+    long guastiCollegamento = 0;         // invii unicast falliti (limite di tentativi)
+    long esclusioniVicini = 0;           // volte in cui un vicino e' stato escluso
+    long aggiornamentiImmediati = 0;     // rotte riscritte subito (P4)
+    long resetDopoSpostamento = 0;       // spostamenti propri gestiti (P2)
+    NetworkInterface *interfacciaVerso(const std::string& nextHop);
+    bool vicinoEscluso(const std::string& nextHop) const;
+    void installaRotta(const std::string& destinazione, const std::string& nextHop);
+    void rimuoviRottePer(const Ipv4Address& destinazione);
+    void aggiornaRottaPer(const std::string& destinazione);
+    void segnalaGuastoCollegamento(Packet *frame);
+    void dopoSpostamentoProprio();
 
     // Added for energy measurement
     inet::power::SimpleEpEnergyManagement *energyManagement;

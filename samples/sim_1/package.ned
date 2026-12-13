@@ -12,6 +12,7 @@ import simu5g.nodes.NR.NRUe;
 import simu5g.nodes.backgroundCell.BackgroundCell;
 import simu5g.world.radio.LteChannelControl;
 import inet.routing.ant2.Ant2KeyAuthority;
+import inet.routing.ant2.Ant2DataObserver;
 
 
 // ADDED
@@ -61,6 +62,10 @@ network sim1
         @display("bgi=background_earth;bgb=2160,1080");
 
     submodules:
+        dataObserver: Ant2DataObserver {
+            @display("p=50,325;is=s");
+        }
+        
         channelControl: LteChannelControl {
             @display("p=50,25;is=s");
         }
