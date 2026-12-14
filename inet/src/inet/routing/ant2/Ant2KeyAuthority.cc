@@ -5,6 +5,7 @@
 #include "inet/routing/ant2/Ant2Sign.h"
 extern "C" {
     #include "inet/routing/ant2/crypto/ed25519/ed25519.h"
+    #include "inet/routing/ant2/crypto/ed25519/sha512.h"
 }
 
 namespace inet {
@@ -89,8 +90,58 @@ void Ant2KeyAuthority::registerAlias(uint32_t alias, uint32_t primaryAddress)
     auto it = publicKeys.find(primaryAddress);
     if (it == publicKeys.end())
         throw cRuntimeError("Ant2KeyAuthority: registerAlias su indirizzo primario non ancora provisionato (%u)", primaryAddress);
-    publicKeys[alias] = it->second;   // stessa identita': stessa chiave pubblica
+    auto a = publicKeys.find(alias);
+    if (a != publicKeys.end() && a->second != it->second) {
+        // Alias gia' dichiarato da un ALTRO nodo (indirizzo condiviso, es. la
+        // UPF annunciata da piu' GCS): si conservano tutte le chiavi, invece di
+        // sovrascrivere la precedente, cosi' si verificano i messaggi di tutti.
+        auto& extra = extraAliasKeys[alias];
+        bool presente = false;
+        for (const auto& k : extra)
+            if (k == it->second)
+                presente = true;
+        if (!presente)
+            extra.push_back(it->second);
+    }
+    else
+        publicKeys[alias] = it->second;   // stessa identita': stessa chiave pubblica
     EV_INFO << "Ant2KeyAuthority: indirizzo " << alias << " registrato come alias di " << primaryAddress << endl;
+}
+
+bool Ant2KeyAuthority::lookupPublicKeys(uint32_t address, std::vector<std::vector<uint8_t>>& outPublicKeys) const
+{
+    outPublicKeys.clear();
+    auto it = publicKeys.find(address);
+    if (it == publicKeys.end())
+        return false;
+    outPublicKeys.push_back(it->second);
+    auto e = extraAliasKeys.find(address);
+    if (e != extraAliasKeys.end())
+        for (const auto& k : e->second)
+            outPublicKeys.push_back(k);
+    return true;
+}
+
+void Ant2KeyAuthority::deriveDataKey(uint32_t ingressAddress, size_t keyLen, std::vector<uint8_t>& outKey)
+{
+    if (!dataMasterGenerated) {
+        if (ed25519_create_seed(dataMasterKey) != 0)
+            throw cRuntimeError("Ant2KeyAuthority: generazione della chiave madre dei dati fallita");
+        dataMasterGenerated = true;
+        EV_INFO << "Ant2KeyAuthority: chiave madre dei dati generata" << endl;
+    }
+    if (keyLen == 0 || keyLen > 64)
+        throw cRuntimeError("Ant2KeyAuthority: lunghezza di chiave dei dati non valida (%zu byte)", keyLen);
+    uint8_t in[9 + 32 + 4];
+    memcpy(in, "ANT2-DATI", 9);
+    memcpy(in + 9, dataMasterKey, 32);
+    in[41] = (ingressAddress >> 24) & 0xff;
+    in[42] = (ingressAddress >> 16) & 0xff;
+    in[43] = (ingressAddress >> 8) & 0xff;
+    in[44] = ingressAddress & 0xff;
+    unsigned char h[64];
+    sha512(in, sizeof(in), h);
+    outKey.assign(h, h + keyLen);
 }
 
 bool Ant2KeyAuthority::lookupPublicKey(uint32_t address, std::vector<uint8_t>& outPublicKey) const

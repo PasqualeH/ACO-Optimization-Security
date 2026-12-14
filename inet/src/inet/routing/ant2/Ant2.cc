@@ -162,6 +162,14 @@ void Ant2::initialize(int stage)
         linkFailThreshold = par("linkFailThreshold").intValue();
         linkFailWindow = par("linkFailWindow").doubleValueInUnit("s");
         linkBanKeepLast = par("linkBanKeepLast").boolValue();
+        gcsAnycast = par("gcsAnycast").boolValue();
+        dataProtection = par("dataProtection").boolValue();
+        dataCoreNode = par("dataCoreNode").boolValue();
+        dataRequireProtection = par("dataRequireProtection").boolValue();
+        dataGtpPort = par("dataGtpPort").intValue();
+        dataProtocolId = par("dataProtocolId").intValue();
+        dataSnoop = par("dataSnoop").boolValue();
+        dataTamperProbability = par("dataTamperProbability").doubleValue();
         immediateRouteUpdate = par("immediateRouteUpdate").boolValue();
         moveResetPheromone = par("moveResetPheromone").boolValue();
         moveDecay = par("moveDecay").doubleValue();
@@ -649,6 +657,8 @@ void Ant2::start()
     if (x2ppp_address != Ipv4Address::UNSPECIFIED_ADDRESS)
         scenRegistroNomi()[x2ppp_address.getInt()] = host->getFullName();
 
+    inizializzaProtezioneDati();   // protezione dei pacchetti dati (spenta di default)
+
     scenAvvio();   // diario dello scenario: solo scrittura su file
     scheduleAfter(uniform(0.0, 2.0), event);
 
@@ -696,6 +706,7 @@ void Ant2::finish()
     recordScalar("datiEsclusioniVicini", esclusioniVicini);
     recordScalar("datiAggiornamentiImmediati", aggiornamentiImmediati);
     recordScalar("datiResetDopoSpostamento", resetDopoSpostamento);
+    registraScalariDati();
 
     // Regola 1: esiti dei controlli sull'energia eseguiti da questo nodo
     // (scalari) e riepilogo di rete per drone osservato (file di testo).
@@ -1426,6 +1437,15 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                     // Create the key for the map
 
                     std::string key = src_string;
+                    // Piu' GCS annunciano la stessa sorgente (la UPF): il numero di
+                    // sequenza va distinto anche per la GCS che ha generato il FANT.
+                    if (gcsAnycast && recHello->getHopAddressesArraySize() > 0) {
+                        // nome del nodo (una GCS invia lo stesso FANT da entrambe le schede)
+                        Ipv4Address origine = recHello->getHopAddresses(0);
+                        auto& registro = scenRegistroNomi();
+                        auto nomeOrigine = registro.find(origine.getInt());
+                        key += "@" + (nomeOrigine != registro.end() ? nomeOrigine->second : origine.str());
+                    }
 
                     if ((src == source) || (src == x2ppp_address)) {
                         EV_INFO << "Fant msg dropped. This message returned to the original creator.\n";
@@ -2206,6 +2226,14 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                     // Create the key for the map
 
                     std::string key = src_string;
+                    // Piu' GCS annunciano la stessa sorgente (la UPF): vedi gcsAnycast.
+                    if (gcsAnycast && recHello1->getHopAddressesArraySize() > 0) {
+                        // nome del nodo (una GCS invia lo stesso FANT da entrambe le schede)
+                        Ipv4Address origine = recHello1->getHopAddresses(0);
+                        auto& registro = scenRegistroNomi();
+                        auto nomeOrigine = registro.find(origine.getInt());
+                        key += "@" + (nomeOrigine != registro.end() ? nomeOrigine->second : origine.str());
+                    }
 
                     if ((src == source_a) || (src == source_b) || (src == x2ppp_address)) {
                         EV_INFO << "Fant msg dropped. This message returned to the original creator.\n";
@@ -5004,6 +5032,14 @@ INetfilter::IHook::Result Ant2::datagramForwardHook(Packet *packet) {
 
 INetfilter::IHook::Result Ant2::ensureRouteForDatagram(Packet *datagram)
 {
+    // Protezione dei pacchetti dati degli utenti: cifratura all'ingresso nella
+    // FANET, verifica e decifratura all'uscita verso il core (spenta di default).
+    if (dataProtection || dataSnoop || dataTamperProbability > 0) {
+        INetfilter::IHook::Result esito = gestisciDatiUtente(datagram);
+        if (esito != INetfilter::IHook::ACCEPT)
+            return esito;
+    }
+
     const auto& networkHeader = getNetworkProtocolHeader(datagram);
     const L3Address& destAddr = networkHeader->getDestinationAddress();
     const L3Address& sourceAddr = networkHeader->getSourceAddress();

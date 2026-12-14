@@ -193,6 +193,42 @@ class INET_API Ant2 : public RoutingProtocolBase, public cListener, public Netfi
     void segnalaGuastoCollegamento(Packet *frame);
     void dopoSpostamentoProprio();
 
+    // ---- Topologia con piu' GCS collegate al core ----
+    // Con gcsAnycast = true i FANT che annunciano la stessa destinazione
+    // (l'indirizzo della UPF, annunciato da ogni GCS collegata al core) si
+    // distinguono anche per la GCS che li ha generati: altrimenti due GCS con
+    // lo stesso numero di sequenza si cancellerebbero a vicenda come duplicati.
+    bool gcsAnycast = false;
+
+    // ---- Protezione dei pacchetti dati degli utenti (vedi Ant2DataProtection.cc) ----
+    bool dataProtection = false;         // il drone di ingresso cifra, la GCS verifica e decifra
+    bool dataCoreNode = false;           // nodo collegato al core (GCS): riceve la chiave madre
+    bool dataRequireProtection = true;   // la GCS scarta i dati GTP-U arrivati in chiaro dalla radio
+    int dataGtpPort = 31;                // porta UDP del GTP-U di Simu5G
+    int dataProtocolId = 253;            // numero di protocollo IP dell'involucro (253 = sperimentale)
+    bool dataSnoop = false;              // nodo che "ascolta": conta i dati leggibili e quelli cifrati
+    double dataTamperProbability = 0;    // nodo malevolo: modifica i dati protetti che inoltra
+    ant2aead::Algorithm dataAead = ant2aead::ASCON128;
+    ant2::Ant2KeyAuthority *dataAuthority = nullptr;
+    std::vector<uint8_t> dataOwnKey;     // chiave del drone come nodo di ingresso
+    uint32_t dataOwnAddress = 0;
+    uint64_t dataCounter = 0;
+    std::map<uint32_t, std::vector<uint8_t>> dataKeyCache;   // GCS: chiavi dei droni di ingresso
+    struct FinestraReplay { uint64_t massimo = 0; uint64_t bitmap = 0; };
+    std::map<uint32_t, FinestraReplay> dataReplay;           // GCS: anti-replay per drone di ingresso
+    long datiProtetti = 0, datiVerificati = 0, datiModellati = 0;
+    long datiRifiutatiTag = 0, datiRifiutatiReplay = 0, datiRifiutatiChiave = 0;
+    long datiRifiutatiIncoerenti = 0, datiRifiutatiInChiaro = 0;
+    long datiLeggibili = 0, datiOpachi = 0, datiManomessi = 0;
+    void inizializzaProtezioneDati();
+    bool interfacciaWireless(int interfaceId) const;
+    INetfilter::IHook::Result gestisciDatiUtente(Packet *datagram);
+    void proteggiDato(Packet *datagram);
+    INetfilter::IHook::Result verificaDato(Packet *datagram);
+    void manomettiDato(Packet *datagram);
+    void scartaDato(Packet *datagram, const char *motivo);
+    void registraScalariDati();
+
     // Added for energy measurement
     inet::power::SimpleEpEnergyManagement *energyManagement;
     double nominalCapacity;

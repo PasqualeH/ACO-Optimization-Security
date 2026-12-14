@@ -68,6 +68,19 @@ class Ant2KeyAuthority : public cSimpleModule
     // verrebbero scartati come provenienti da un mittente sconosciuto.
     void registerAlias(uint32_t alias, uint32_t primaryAddress);
 
+    // Tutte le chiavi pubbliche associate a un indirizzo. Di norma una sola;
+    // piu' di una quando lo stesso alias e' dichiarato da nodi diversi (le
+    // tre GCS collegate al core annunciano tutte l'indirizzo della UPF).
+    bool lookupPublicKeys(uint32_t address, std::vector<std::vector<uint8_t>>& outPublicKeys) const;
+
+    // --- Protezione dei pacchetti dati degli utenti ---
+    // Chiave madre dei dati: generata una volta, la conoscono solo l'autorita'
+    // e i nodi del core (le GCS). Da essa si ricava la chiave di ogni drone di
+    // ingresso: K_i = SHA-512("ANT2-DATI" | chiave madre | indirizzo_i), troncata
+    // alla lunghezza richiesta dall'AEAD. Un drone riceve SOLO la propria K_i:
+    // non puo' leggere ne' falsificare il traffico entrato da un altro drone.
+    void deriveDataKey(uint32_t ingressAddress, size_t keyLen, std::vector<uint8_t>& outKey);
+
   protected:
     virtual void initialize(int stage) override;
     virtual int numInitStages() const override { return 1; }
@@ -79,6 +92,9 @@ class Ant2KeyAuthority : public cSimpleModule
     int     signAlgInUse = -1;       // algoritmo di firma richiesto dal primo nodo
 
     std::unordered_map<uint32_t, std::vector<uint8_t>> publicKeys;   // indirizzo -> chiave pubblica (32B)
+    std::unordered_map<uint32_t, std::vector<std::vector<uint8_t>>> extraAliasKeys;   // alias condivisi
+    bool dataMasterGenerated = false;
+    uint8_t dataMasterKey[32] = {0};
     std::unordered_map<uint32_t, std::vector<uint8_t>> privateKeys;  // indirizzo -> chiave privata (64B)
 };
 

@@ -200,10 +200,15 @@ bool Ant2Crypto::verify(const std::vector<uint8_t>& msg, const uint8_t signature
                          uint32_t srcAddress) const {
     if (liveAuthority != nullptr) {
         // Modalita' autorita' centrale: chiave pubblica chiesta in tempo reale.
-        std::vector<uint8_t> pub;
-        if (!liveAuthority->lookupPublicKey(srcAddress, pub))
+        std::vector<std::vector<uint8_t>> chiavi;
+        if (!liveAuthority->lookupPublicKeys(srcAddress, chiavi))
             return false;   // mittente mai visto dall'autorita': non fidato
-        return ant2sign::verify(this->sig, pub.data(), msg.data(), msg.size(), signature);
+        // Di norma una sola chiave; piu' di una solo per un indirizzo condiviso
+        // da piu' nodi (la UPF annunciata da piu' GCS collegate al core).
+        for (const auto& pub : chiavi)
+            if (ant2sign::verify(this->sig, pub.data(), msg.data(), msg.size(), signature))
+                return true;
+        return false;
     }
     // Modalita' provisioning offline: tabella caricata da file una volta sola.
     auto it = fleetRoster.find(srcAddress);

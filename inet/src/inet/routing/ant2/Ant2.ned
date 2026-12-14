@@ -448,6 +448,26 @@ simple Ant2 like IManetRouting
         // Se tutti i vicini verso una destinazione sono esclusi si usa comunque
         // il migliore di loro (true) invece di togliere la rotta (false, prima versione).
         bool linkBanKeepLast = default(false);
+        // Piu' GCS collegate al core (rete sim1TreGcs): i FANT con la stessa
+        // sorgente (la UPF) si distinguono anche per la GCS che li ha generati.
+        bool gcsAnycast = default(false);
+
+        // ---- Protezione dei pacchetti dati degli utenti ----
+        // Il drone di ingresso cifra e autentica (AEAD, stesso algoritmo di
+        // aeadAlgorithm) il traffico GTP-U che entra nella FANET dal proprio gNB;
+        // la GCS collegata al core lo verifica, controlla che non sia una
+        // ripetizione e lo decifra. Chiavi: una per drone di ingresso, ricavata
+        // dall'autorita' (keyAuthorityName) da una chiave madre nota solo alle GCS.
+        bool dataProtection = default(false);
+        bool dataCoreNode = default(false);           // da mettere a true sulle GCS (gat*)
+        bool dataRequireProtection = default(true);   // GCS: scarta i dati arrivati in chiaro dalla radio
+        int dataGtpPort = default(31);
+        int dataProtocolId = default(253);
+        // Prove di attacco: dataSnoop conta quanti dati inoltrati il nodo potrebbe
+        // leggere; dataTamperProbability e' la probabilita' con cui il nodo
+        // modifica un byte del contenuto protetto che inoltra.
+        bool dataSnoop = default(false);
+        double dataTamperProbability = default(0);
         // P4: la rotta IP verso una destinazione viene riscritta appena un
         //     FANT/BANT cambia il next hop migliore, senza aspettare il timer di 5 s.
         bool immediateRouteUpdate = default(false);
