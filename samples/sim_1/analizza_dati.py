@@ -101,6 +101,21 @@ def main():
         percorsi[(nodo_base(r0["srcEsterna"]), " > ".join(nodi), fine)] += 1
     for (g, per, fine), n in sorted(percorsi.items(), key=lambda kv: (-kv[1])):
         p(f"   {g}: {per} [{fine}] x{n}")
+    # salti radio dei pacchetti consegnati (nodi attraversati - 1), per gNB
+    salti = {}
+    for (g, per, fine), n in percorsi.items():
+        if fine != "OK":
+            continue
+        h = len(per.split(" > ")) - 1
+        salti.setdefault(g, Counter())[h] += n
+    if salti:
+        p("   Salti radio dei pacchetti consegnati (per gNB di ingresso):")
+        for g in sorted(salti, key=lambda x: int("".join(c for c in x if c.isdigit()) or 0)):
+            c = salti[g]
+            tot = sum(c.values())
+            media = sum(h * n for h, n in c.items()) / tot
+            dett = ", ".join(f"{h} salti x{n}" for h, n in sorted(c.items()))
+            p(f"      {g}: medi {media:.2f}, minimo {min(c)}, massimo {max(c)}  ({dett})")
 
     # ---------------------------------------------------------------
     # 4. next hop usati da ogni adh nel tempo (cambi)

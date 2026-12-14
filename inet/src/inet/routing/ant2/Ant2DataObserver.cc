@@ -313,6 +313,8 @@ std::string Ant2DataObserver::candidatiAnt2(NodeHook *h, const std::string& dest
         if (n++ > 0)
             s << "|";
         s << nomeDaStringa(e.nextHop) << "=" << e.pheromone;
+        if (e.pheromoneSat > 0)
+            s << "(sat " << e.pheromoneSat << ")";   // feromone imparato attraverso il CubeSat
         if (e.nextHop == nhScelto)
             ferScelto = e.pheromone;
         if (e.pheromone > ferMigliore) {

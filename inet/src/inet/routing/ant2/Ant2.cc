@@ -6,6 +6,7 @@
 #include "inet/common/ProtocolTag_m.h"
 #include "inet/linklayer/common/InterfaceTag_m.h"
 #include "inet/networklayer/common/L3AddressTag_m.h"
+#include "inet/networklayer/common/NextHopAddressTag_m.h"
 #include "inet/networklayer/contract/ipv4/Ipv4Address.h"
 #include "inet/linklayer/common/MacAddressTag_m.h"
 #include "inet/common/packet/Packet.h"
@@ -333,6 +334,21 @@ void Ant2::initialize(int stage)
 
         // Metrica di fiducia
         scoreHopReal = par("scoreHopReal").boolValue();
+        newPheromoneFormula = par("newPheromoneFormula").boolValue();
+        pheromoneC1 = par("pheromoneC1").doubleValue();
+        pheromoneC2 = par("pheromoneC2").doubleValue();
+        pheromoneC3 = par("pheromoneC3").doubleValue();
+        pheromoneUnknownEnergy = par("pheromoneUnknownEnergy").doubleValue();
+        newRecruitFormula = par("newRecruitFormula").boolValue();
+        recruitC1 = par("recruitC1").doubleValue();
+        recruitC2 = par("recruitC2").doubleValue();
+        recruitC3 = par("recruitC3").doubleValue();
+        coreViaSatellite = par("coreViaSatellite").boolValue();
+        coreSatelliteFallback = par("coreSatelliteFallback").boolValue();
+        loopAvoidance = par("loopAvoidance").boolValue();
+        loopFactor = par("loopFactor").doubleValue();
+        nodoSatellite = std::string(getContainingNode(this)->getName()) == "satellite";
+        indirizziCore().clear();   // stadio 0: tutti i moduli lo eseguono prima di qualunque start()
         trustEnabled = par("trustEnabled").boolValue();
         trustLogAll = par("trustLogAll").boolValue();
         trustWindowS = par("trustWindowS").doubleValue();
@@ -618,6 +634,12 @@ void Ant2::start()
     //            rt->deleteRoute(entry);
       }
 
+    // GCS collegata al core (due schede e una rotta statica verso la UPF):
+    // l'indirizzo che annuncia a nome del core va registrato, per il filtro
+    // del satellite (coreViaSatellite).
+    if (wirelessInterfaces.size() == 2 && x2ppp_address != Ipv4Address::UNSPECIFIED_ADDRESS)
+        indirizziCore().insert(x2ppp_address.getInt());
+
     // Sicurezza: questo nodo puo' inviare FANT usando come srcAddress anche
     // x2ppp_address (l'interfaccia X2/PPP verso il proprio gNodeB) invece
     // dell'indirizzo wlan con cui si e' registrato. Lo dichiariamo come alias
@@ -707,6 +729,13 @@ void Ant2::finish()
     recordScalar("datiAggiornamentiImmediati", aggiornamentiImmediati);
     recordScalar("datiResetDopoSpostamento", resetDopoSpostamento);
     registraScalariDati();
+    if (!coreViaSatellite)
+        recordScalar("controlliCoreBloccati", controlliCoreBloccati);
+    if (loopAvoidance) {
+        recordScalar("anelliEvitati", anelliEvitati);
+        recordScalar("anelliSenzaAlternativa", anelliSenzaAlternativa);
+        recordScalar("anelliLunghi", anelliLunghi);
+    }
 
     // Regola 1: esiti dei controlli sull'energia eseguiti da questo nodo
     // (scalari) e riepilogo di rete per drone osservato (file di testo).
@@ -1479,13 +1508,20 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
 
                     if (repeated == false) {
                         // added to save the destination (source of Fant), its next hop, and its number of hops
-                        double pheromoneValue = 100.0 / numHops;
+                        double pheromoneValue = depositoFeromone(nxt_string, numHops);   // 100/H oppure formula nuova
+                        // CubeSat come riserva: FANT del core passato dal satellite
+                        const bool viaSat = coreSatelliteFallback
+                                && indirizziCore().count(src.getInt()) > 0
+                                && passatoDalSatellite(recHello.get());
 
                         // update table
                         bool entryExists = false;
                         for (auto &entry : routingTable) {
                             if (entry.destinationAddress == src_string && entry.nextHop == nxt_string) {
-                                entry.pheromone += pheromoneValue; // Update pheromone value
+                                if (viaSat)
+                                    entry.pheromoneSat += pheromoneValue;
+                                else
+                                    entry.pheromone += pheromoneValue; // Update pheromone value
                                 if (immediateRouteUpdate) aggiornaRottaPer(entry.destinationAddress);   // P4
                                 EV_INFO << "Updated pheromone value for destination: " << entry.destinationAddress
                                         << ", Next Hop: " << entry.nextHop
@@ -1496,7 +1532,8 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                         }
                         if (!entryExists) {
                             // Add the new entry to the table
-                            RoutingTableEntry newEntry = {src_string, nxt_string, pheromoneValue};
+                            RoutingTableEntry newEntry = {src_string, nxt_string, viaSat ? 0.0 : pheromoneValue};
+                            newEntry.pheromoneSat = viaSat ? pheromoneValue : 0.0;
                             routingTable.push_back(newEntry);
                             if (immediateRouteUpdate) aggiornaRottaPer(src_string);   // P4
                             EV_INFO << "Added new entry to routing table: Destination: " << src_string << ", Next Hop: " << nxt_string << ", Pheromone: " << pheromoneValue << "\n";
@@ -1782,7 +1819,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
 
                         /////////////////////////////////////////////////////////////////////////////////////
                         ///////// Save routing table Ant ////////////////////////////////////
-                        double pheromoneValue = 100.0 / numHops;
+                        double pheromoneValue = depositoFeromone(nxt_string, numHops);   // 100/H oppure formula nuova
 
                         /////////// routing table update /////////////
                         bool entryExists = false;
@@ -2258,13 +2295,20 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
 
                     if (repeated == false) {
                         // added to save the destination (source of Fant), its next hop, and its number of hops
-                        double pheromoneValue = 100.0 / numHops;
+                        double pheromoneValue = depositoFeromone(nxt_string, numHops);   // 100/H oppure formula nuova
+                        // CubeSat come riserva: FANT del core passato dal satellite
+                        const bool viaSat = coreSatelliteFallback
+                                && indirizziCore().count(src.getInt()) > 0
+                                && passatoDalSatellite(recHello1.get());
 
                         // update table
                         bool entryExists = false;
                         for (auto &entry : routingTable) {
                             if (entry.destinationAddress == src_string && entry.nextHop == nxt_string) {
-                                entry.pheromone += pheromoneValue; // Update pheromone value
+                                if (viaSat)
+                                    entry.pheromoneSat += pheromoneValue;
+                                else
+                                    entry.pheromone += pheromoneValue; // Update pheromone value
                                 if (immediateRouteUpdate) aggiornaRottaPer(entry.destinationAddress);   // P4
                                 EV_INFO << "Updated pheromone value for destination: " << entry.destinationAddress
                                         << ", Next Hop: " << entry.nextHop
@@ -2275,7 +2319,8 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
                         }
                         if (!entryExists) {
                             // Add the new entry to the table
-                            RoutingTableEntry newEntry = {src_string, nxt_string, pheromoneValue};
+                            RoutingTableEntry newEntry = {src_string, nxt_string, viaSat ? 0.0 : pheromoneValue};
+                            newEntry.pheromoneSat = viaSat ? pheromoneValue : 0.0;
                             routingTable.push_back(newEntry);
                             if (immediateRouteUpdate) aggiornaRottaPer(src_string);   // P4
                             EV_INFO << "Added new entry to routing table: Destination: " << src_string << ", Next Hop: " << nxt_string << ", Pheromone: " << pheromoneValue << "\n";
@@ -2627,7 +2672,7 @@ void Ant2::handleMessageWhenUp(cMessage *msg)
 
                         /////////////////////////////////////////////////////////////////////////////////////
                         ///////// Save routing table Ant ////////////////////////////////////
-                        double pheromoneValue = 100.0 / numHops;
+                        double pheromoneValue = depositoFeromone(nxt_string, numHops);   // 100/H oppure formula nuova
 
                         /////////// routing table update /////////////
                         bool entryExists = false;
@@ -3086,6 +3131,7 @@ void Ant2::updatePheromoneValues()
 
     for (auto &entry : routingTable) {
         entry.pheromone = (1 - p) * entry.pheromone; // Update the pheromone value
+        entry.pheromoneSat = (1 - p) * entry.pheromoneSat;
         EV_INFO << "Updated pheromone for Destination: " << entry.destinationAddress
                 << ", Next Hop: " << entry.nextHop
                 << ", New Pheromone: " << entry.pheromone << "\n";
@@ -3175,7 +3221,8 @@ void Ant2::computeBestNextHops() {
     // Determine the best next hop for each destination address
     for (const auto& group : groupedEntries) {
         const std::string& destination = group.first;
-        const std::vector<RoutingTableEntry>& entries = group.second;
+        // CubeSat come riserva: per il core conta il feromone "di terra" se c'e'
+        const std::vector<RoutingTableEntry> entries = vociPerScelta(destination, group.second);
 
         double sumProbabilities = 0;
         for (const auto& entry : entries) {
@@ -3521,6 +3568,16 @@ void Ant2::sendRecruiting()
                                                           : limita01(1 / H);
                         const double tempo_c = limita01((T_max - T_eff) / (T_max - T_min));
                         double result = (c1 * hop_c) + (c2 * energy_c) + (c3 * tempo_c) + (c4 * th_c);
+                        // Formula concordata con i relatori:
+                        //   c1*Trust + c2*E/Emax + c3*(Tmax-Teff)/(Tmax-Tmin)
+                        // La fiducia e' un termine sommato (non piu' un fattore):
+                        // vale 1 se la metrica di fiducia e' spenta.
+                        if (newRecruitFormula) {
+                            const double f = fiduciaDiAddr(Ipv4Address(entry.destinationAddress.c_str()));
+                            if (trustEnabled)
+                                scenFiducia[entry.destinationAddress] = f;
+                            result = recruitC1 * f + recruitC2 * energy_c + recruitC3 * tempo_c;
+                        }
                         // Metrica di fiducia: il punteggio viene moltiplicato
                         // per la fiducia che QUESTO nodo ha nel candidato. Con
                         // i quattro termini in [0,1], i pesi a 0,25 e la fiducia
@@ -3544,7 +3601,7 @@ void Ant2::sendRecruiting()
                         // la formula additiva un drone azzerato e' escluso di
                         // fatto per tutto il resto della simulazione, e se lo
                         // zero e' assorbente lo e' in modo definitivo.
-                        if (trustEnabled) {
+                        if (trustEnabled && !newRecruitFormula) {
                             const double f = fiduciaDiAddr(Ipv4Address(entry.destinationAddress.c_str()));
                             scenFiducia[entry.destinationAddress] = f;
                             result *= f;
@@ -5034,11 +5091,22 @@ INetfilter::IHook::Result Ant2::ensureRouteForDatagram(Packet *datagram)
 {
     // Protezione dei pacchetti dati degli utenti: cifratura all'ingresso nella
     // FANET, verifica e decifratura all'uscita verso il core (spenta di default).
+    // CubeSat solo per il reclutamento: ferma i FANT/BANT del core sul satellite.
+    if (!coreViaSatellite) {
+        INetfilter::IHook::Result esito = filtroSatellite(datagram);
+        if (esito != INetfilter::IHook::ACCEPT)
+            return esito;
+    }
+
     if (dataProtection || dataSnoop || dataTamperProbability > 0) {
         INetfilter::IHook::Result esito = gestisciDatiUtente(datagram);
         if (esito != INetfilter::IHook::ACCEPT)
             return esito;
     }
+
+    // P6: un pacchetto dati non torna al vicino da cui e' appena arrivato.
+    if (loopAvoidance)
+        evitaAnello(datagram);
 
     const auto& networkHeader = getNetworkProtocolHeader(datagram);
     const L3Address& destAddr = networkHeader->getDestinationAddress();
@@ -5283,9 +5351,12 @@ void Ant2::aggiornaRottaPer(const std::string& destinazione)
 {
     std::string migliore;
     double massimo = -1;
-    for (const auto& e : routingTable) {
-        if (e.destinationAddress != destinazione)
-            continue;
+    std::vector<RoutingTableEntry> voci;
+    for (const auto& e : routingTable)
+        if (e.destinationAddress == destinazione)
+            voci.push_back(e);
+    voci = vociPerScelta(destinazione, voci);   // CubeSat come riserva
+    for (const auto& e : voci) {
         if (linkFeedback && vicinoEscluso(e.nextHop))
             continue;
         if (e.pheromone > massimo) {
@@ -5295,8 +5366,8 @@ void Ant2::aggiornaRottaPer(const std::string& destinazione)
     }
     if (migliore.empty() && linkFeedback && linkBanKeepLast) {
         // tutti esclusi: si usa comunque il migliore (vedi computeBestNextHops)
-        for (const auto& e : routingTable)
-            if (e.destinationAddress == destinazione && e.pheromone > massimo) {
+        for (const auto& e : voci)
+            if (e.pheromone > massimo) {
                 massimo = e.pheromone;
                 migliore = e.nextHop;
             }
@@ -5362,8 +5433,10 @@ void Ant2::segnalaGuastoCollegamento(Packet *frame)
     st.inizioFinestra = -1;
 
     for (auto& e : routingTable)
-        if (e.nextHop == vicino)
+        if (e.nextHop == vicino) {
             e.pheromone *= linkFailFactor;
+            e.pheromoneSat *= linkFailFactor;
+        }
 
     // ricaduta: una nuova esclusione entro linkBanMax dalla precedente la raddoppia
     bool ricaduta = st.ultimaEsclusione >= SIMTIME_ZERO && (simTime() - st.ultimaEsclusione).dbl() < linkBanMax;
@@ -5381,12 +5454,261 @@ void Ant2::segnalaGuastoCollegamento(Packet *frame)
 // posizione non sono piu' affidabili. Il loro feromone viene ridotto (non
 // cancellato: se non arriva niente di nuovo restano l'unica scelta), cosi'
 // il primo FANT/BANT ricevuto nella nuova posizione li supera subito.
+// P6 - Anelli fra due nodi. Nel routing a feromone due vicini possono
+// scegliersi a vicenda come next hop (A manda a B, B rimanda ad A) finche' il
+// feromone non si riassesta: il pacchetto rimbalza fino a esaurire il TTL.
+// Qui, per ogni pacchetto dati arrivato dalla radio: se la rotta lo
+// rimanderebbe al vicino da cui e' arrivato, quella voce perde feromone
+// (loopFactor) e il pacchetto viene inviato al miglior vicino diverso.
+INetfilter::IHook::Result Ant2::evitaAnello(Packet *datagram)
+{
+    auto ind = datagram->findTag<InterfaceInd>();
+    if (ind == nullptr || !interfacciaWireless(ind->getInterfaceId()))
+        return INetfilter::IHook::ACCEPT;
+    const std::string nome = datagram->getName();
+    if (nome == "Fant" || nome == "Bant" || nome == "Request" || nome == "Bollettino"
+            || nome == "Trace" || nome == "Snapshot")
+        return INetfilter::IHook::ACCEPT;   // messaggi di controllo: non si toccano
+    auto macInd = datagram->findTag<MacAddressInd>();
+    if (macInd == nullptr)
+        return INetfilter::IHook::ACCEPT;
+    Ptr<const Ipv4Header> ip;
+    try {
+        ip = datagram->peekAtFront<Ipv4Header>();
+    }
+    catch (std::exception& e) {
+        return INetfilter::IHook::ACCEPT;
+    }
+    const Ipv4Address dst = ip->getDestAddress();
+    if (dst.isMulticast() || dst.isLimitedBroadcastAddress() || rt->isLocalAddress(dst))
+        return INetfilter::IHook::ACCEPT;
+    Ipv4Route *r = rt->findBestMatchingRoute(dst);
+    if (r == nullptr)
+        return INetfilter::IHook::ACCEPT;
+    cModule *ipv4Module = host->getSubmodule("ipv4");
+    auto *arp = ipv4Module ? dynamic_cast<GlobalArp *>(ipv4Module->getSubmodule("arp")) : nullptr;
+    if (arp == nullptr)
+        return INetfilter::IHook::ACCEPT;
+    L3Address l3 = arp->getL3AddressFor(macInd->getSrcAddress());
+    if (l3.isUnspecified())
+        return INetfilter::IHook::ACCEPT;
+    const std::string d = dst.str(), prec = l3.toIpv4().str();
+    std::string scelto = r->getGateway().str();
+
+    // pulizia della memoria dei passaggi (piu' vecchi di 2 s)
+    if (passaggiRecenti.size() > 4000) {
+        for (auto it = passaggiRecenti.begin(); it != passaggiRecenti.end(); )
+            it = (simTime() - it->second.quando > 2) ? passaggiRecenti.erase(it) : std::next(it);
+    }
+    const uint64_t chiave = ((uint64_t)ip->getSrcAddress().getInt() << 16) ^ ip->getIdentification();
+
+    std::set<std::string> daEvitare;
+    auto visto = passaggiRecenti.find(chiave);
+    if (visto != passaggiRecenti.end() && simTime() - visto->second.quando <= 2) {
+        // Il pacchetto e' gia' passato da qui: anello (di qualunque lunghezza).
+        anelliLunghi++;
+        daEvitare.insert(visto->second.nextHop);
+        daEvitare.insert(prec);
+    }
+    else if (scelto == prec) {
+        // Rimbalzo immediato: tornerebbe al vicino da cui e' arrivato.
+        daEvitare.insert(prec);
+    }
+
+    if (!daEvitare.empty()) {
+        // le voci colpevoli perdono feromone: la tabella si corregge
+        for (auto& e : routingTable)
+            if (e.destinationAddress == d && daEvitare.count(e.nextHop)) {
+                e.pheromone *= loopFactor;
+                e.pheromoneSat *= loopFactor;
+            }
+        aggiornaRottaPer(d);
+        std::string alternativa = alternativaPer(d, daEvitare);
+        if (alternativa.empty()) {
+            anelliSenzaAlternativa++;
+            passaggiRecenti.erase(chiave);
+            scartaDato(datagram, "anello senza alternativa");
+            return INetfilter::IHook::DROP;   // meglio scartarlo che farlo girare fino al TTL
+        }
+        anelliEvitati++;
+        scelto = alternativa;
+        datagram->addTagIfAbsent<NextHopAddressReq>()->setNextHopAddress(Ipv4Address(scelto.c_str()));
+        datagram->addTagIfAbsent<InterfaceReq>()->setInterfaceId(interfacciaVerso(scelto)->getInterfaceId());
+    }
+    passaggiRecenti[chiave] = PassaggioRecente{simTime(), scelto};
+    return INetfilter::IHook::ACCEPT;
+}
+
+// Miglior vicino verso la destinazione fuori dall'insieme daEvitare: prima fra
+// i vicini non esclusi (P3), poi, se non ce n'e', anche fra gli esclusi (un
+// vicino escluso per qualche collisione e' comunque meglio di un anello).
+std::string Ant2::alternativaPer(const std::string& destinazione, const std::set<std::string>& daEvitare)
+{
+    std::vector<RoutingTableEntry> voci;
+    for (const auto& e : routingTable)
+        if (e.destinationAddress == destinazione)
+            voci.push_back(e);
+    voci = vociPerScelta(destinazione, voci);
+    for (int passo = 0; passo < 2; passo++) {
+        std::string migliore;
+        double massimo = 0;
+        for (const auto& e : voci) {
+            if (daEvitare.count(e.nextHop))
+                continue;
+            if (passo == 0 && linkFeedback && vicinoEscluso(e.nextHop))
+                continue;
+            const double v = e.pheromone > 0 ? e.pheromone : e.pheromoneSat;
+            if (v > massimo) {
+                massimo = v;
+                migliore = e.nextHop;
+            }
+        }
+        if (!migliore.empty())
+            return migliore;
+    }
+    return "";
+}
+
+// Il FANT e' passato dal CubeSat? Ogni nodo che lo inoltra aggiunge il proprio
+// indirizzo alla lista dei salti: basta cercarvi un indirizzo del satellite.
+bool Ant2::passatoDalSatellite(const FantM2 *fant) const
+{
+    auto& registro = scenRegistroNomi();
+    for (size_t i = 0; i < fant->getHopAddressesArraySize(); i++) {
+        auto it = registro.find(fant->getHopAddresses(i).getInt());
+        if (it != registro.end() && it->second.rfind("satellite", 0) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Voci usate per scegliere il next hop verso una destinazione. Per le
+// destinazioni del core, con coreSatelliteFallback: se esiste almeno una voce
+// con feromone "di terra" verso un vicino non escluso, si sceglie solo fra
+// quelle (il feromone via satellite non conta); altrimenti si usa il feromone
+// imparato attraverso il satellite. Il satellite resta cosi' una riserva.
+std::vector<Ant2::RoutingTableEntry> Ant2::vociPerScelta(const std::string& destinazione,
+                                                         std::vector<RoutingTableEntry> voci)
+{
+    if (!coreSatelliteFallback || indirizziCore().count(Ipv4Address(destinazione.c_str()).getInt()) == 0)
+        return voci;
+    bool terraLibera = false;     // strada fra droni verso un vicino non escluso
+    bool terraEsclusa = false;    // strada fra droni, ma il vicino e' escluso (P3)
+    bool satelliteVicino = false; // il satellite stesso e' fra i vicini (nodo con la scheda satellitare)
+    auto& registro = scenRegistroNomi();
+    for (const auto& e : voci) {
+        if (e.pheromone > 0) {
+            if (linkFeedback && vicinoEscluso(e.nextHop))
+                terraEsclusa = true;
+            else
+                terraLibera = true;
+        }
+        if (e.pheromoneSat > 0) {
+            auto it = registro.find(Ipv4Address(e.nextHop.c_str()).getInt());
+            if (it != registro.end() && it->second.rfind("satellite", 0) == 0)
+                satelliteVicino = true;
+        }
+    }
+    // 1) c'e' una strada fra droni utilizzabile: il satellite non conta.
+    if (terraLibera)
+        return voci;
+    // 2) c'e' una strada fra droni ma il vicino e' escluso solo temporaneamente:
+    //    un drone NON passa al feromone imparato via satellite, perche' quella
+    //    strada porta a una GCS che a sua volta preferisce la strada fra droni
+    //    (si creerebbe un anello). Solo un nodo che ha il satellite come vicino
+    //    diretto (una GCS) puo' ripiegare sul satellite.
+    if (terraEsclusa && !satelliteVicino)
+        return voci;
+    // 3) nessuna strada fra droni (cluster isolato), oppure GCS con la strada
+    //    fra droni esclusa: si usa la strada attraverso il satellite.
+    for (auto& e : voci)
+        e.pheromone = e.pheromoneSat;
+    return voci;
+}
+
+std::set<uint32_t>& Ant2::indirizziCore()
+{
+    static std::set<uint32_t> indirizzi;
+    return indirizzi;
+}
+
+// Filtro del collegamento satellitare (coreViaSatellite = false).
+// Interviene sia sui messaggi in uscita (hook di uscita locale, InterfaceReq)
+// sia su quelli in arrivo (pre-routing, InterfaceInd). Il collegamento
+// satellitare e' qualunque scheda del satellite e la scheda wlan[1] delle GCS.
+// Si fermano solo FANT e BANT con sorgente o destinazione nel core.
+INetfilter::IHook::Result Ant2::filtroSatellite(Packet *datagram)
+{
+    int ifId = -1;
+    if (auto ind = datagram->findTag<InterfaceInd>())
+        ifId = ind->getInterfaceId();
+    else if (auto req = datagram->findTag<InterfaceReq>())
+        ifId = req->getInterfaceId();
+    bool collegamentoSatellite = nodoSatellite
+            || (wirelessInterfaces.size() == 2 && ifId == wirelessInterfaces[1]->getInterfaceId());
+    if (!collegamentoSatellite)
+        return INetfilter::IHook::ACCEPT;
+    const std::string nome = datagram->getName();
+    const bool fant = nome == "Fant", bant = nome == "Bant";
+    if (!fant && !bant)
+        return INetfilter::IHook::ACCEPT;
+    Ipv4Address sorgente, destinazione;
+    try {
+        auto ip = datagram->peekAtFront<Ipv4Header>();
+        if (fant) {
+            auto m = datagram->peekDataAt<FantM2>(ip->getChunkLength());
+            sorgente = m->getSrcAddress();
+            destinazione = m->getDstAddress();
+        }
+        else {
+            auto m = datagram->peekDataAt<BantM2>(ip->getChunkLength());
+            sorgente = m->getSrcAddress();
+            destinazione = m->getDstAddress();
+        }
+    }
+    catch (std::exception& e) {
+        return INetfilter::IHook::ACCEPT;
+    }
+    const auto& core = indirizziCore();
+    if (core.count(sorgente.getInt()) || core.count(destinazione.getInt())) {
+        controlliCoreBloccati++;
+        EV_INFO << "Ant2: " << nome << " del core (" << sorgente << " -> " << destinazione
+                << ") fermato sul collegamento satellitare" << endl;
+        return INetfilter::IHook::DROP;
+    }
+    return INetfilter::IHook::ACCEPT;
+}
+
+// Quantita' di feromone depositata verso il vicino da cui arriva un FANT o un
+// BANT che ha percorso numHops salti.
+//   formula originale: 100 / H
+//   formula nuova:     c1*Trust(vicino) + c2*1/H + c3*E(vicino)/Emax
+// Trust: fiducia di questo nodo nel vicino (fiduciaIniziale se mai osservato,
+// 1 se la metrica e' spenta). E: energia del vicino in % dichiarata nel suo
+// ultimo BANT (tabella statusTable), divisa per 100 come nel reclutamento.
+double Ant2::depositoFeromone(const std::string& vicino, int numHops)
+{
+    const int h = numHops > 0 ? numHops : 1;
+    if (!newPheromoneFormula)
+        return 100.0 / h;
+    const double trust = fiduciaDiAddr(Ipv4Address(vicino.c_str()));
+    double energia = pheromoneUnknownEnergy;
+    for (const auto& st : statusTable)
+        if (st.destinationAddress == vicino) {
+            energia = limita01(st.energy / 100);
+            break;
+        }
+    return pheromoneC1 * trust + pheromoneC2 * (1.0 / h) + pheromoneC3 * energia;
+}
+
 void Ant2::dopoSpostamentoProprio()
 {
     if (!moveResetPheromone)
         return;
-    for (auto& e : routingTable)
+    for (auto& e : routingTable) {
         e.pheromone *= moveDecay;
+        e.pheromoneSat *= moveDecay;
+    }
     statoVicini.clear();   // le esclusioni riguardavano i collegamenti della vecchia posizione
     resetDopoSpostamento++;
     computeBestNextHops();

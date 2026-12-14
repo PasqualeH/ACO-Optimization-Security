@@ -110,6 +110,9 @@ class INET_API Ant2 : public RoutingProtocolBase, public cListener, public Netfi
         std::string destinationAddress;
         std::string nextHop;
         double pheromone;
+        // Feromone portato da FANT del core passati dal CubeSat (solo con
+        // coreSatelliteFallback): tenuto a parte, usato solo come riserva.
+        double pheromoneSat = 0;
     };
 
     struct RoutingTableAntEntry {
@@ -339,6 +342,56 @@ class INET_API Ant2 : public RoutingProtocolBase, public cListener, public Netfi
     // Divisione reale invece che intera nel termine degli hop del punteggio di
     // reclutamento. Acceso per difetto: la formula del paper e' c1/H.
     bool scoreHopReal = true;
+
+    // ---- Formule concordate con i relatori (spente di default) ----
+    // Feromone depositato a ogni FANT/BANT, al posto di 100/H:
+    //   c1*Trust(vicino) + c2*1/H + c3*E(vicino)/Emax
+    bool newPheromoneFormula = false;
+    double pheromoneC1 = 1.0 / 3, pheromoneC2 = 1.0 / 3, pheromoneC3 = 1.0 / 3;
+    double pheromoneUnknownEnergy = 1.0;   // E/Emax di un vicino senza BANT ricevuti
+    // Punteggio di reclutamento, al posto di hop+energia+tempo+banda per la fiducia:
+    //   c1*Trust + c2*E/Emax + c3*(Tmax-Teff)/(Tmax-Tmin)
+    bool newRecruitFormula = false;
+    double recruitC1 = 1.0 / 3, recruitC2 = 1.0 / 3, recruitC3 = 1.0 / 3;
+    double depositoFeromone(const std::string& vicino, int numHops);
+
+    // ---- CubeSat solo per il reclutamento ----
+    // Con coreViaSatellite = false i FANT e i BANT che riguardano il core (la
+    // UPF, cioe' l'indirizzo che le GCS collegate al core annunciano) non
+    // attraversano il collegamento satellitare: nessun nodo impara una strada
+    // verso il core che passi dal satellite, quindi i dati degli utenti non lo
+    // usano. Tutti gli altri messaggi (FANT e BANT dei droni, richieste di
+    // reclutamento, bollettini) continuano a passarci come prima.
+    bool coreViaSatellite = true;
+    bool nodoSatellite = false;           // questo nodo e' il CubeSat
+    long controlliCoreBloccati = 0;       // FANT/BANT del core fermati sul satellite
+    static std::set<uint32_t>& indirizziCore();   // indirizzi annunciati dalle GCS del core
+    INetfilter::IHook::Result filtroSatellite(Packet *datagram);
+
+    // CubeSat come RISERVA per i dati (coreSatelliteFallback = true): il
+    // feromone verso il core imparato da FANT passati dal satellite viene
+    // tenuto a parte (pheromoneSat) e si usa solo se non c'e' nessuna strada
+    // verso il core attraverso i droni (feromone "di terra" > 0, vicino non escluso).
+    bool coreSatelliteFallback = false;
+
+    // ---- Anelli fra due nodi (P6) ----
+    // Con loopAvoidance = true: se un pacchetto dati arriva dal vicino X e la
+    // rotta lo rimanderebbe proprio a X, il feromone di quella voce viene
+    // moltiplicato per loopFactor e il pacchetto va al miglior vicino diverso
+    // da X (se esiste).
+    bool loopAvoidance = false;
+    double loopFactor = 0.5;
+    long anelliEvitati = 0, anelliSenzaAlternativa = 0, anelliLunghi = 0;
+    // pacchetti dati inoltrati di recente: (sorgente IP, identificativo IP) ->
+    // istante e next hop usato. Un pacchetto che ripassa dallo stesso nodo e'
+    // in un anello di qualunque lunghezza.
+    struct PassaggioRecente { simtime_t quando; std::string nextHop; };
+    std::unordered_map<uint64_t, PassaggioRecente> passaggiRecenti;
+    INetfilter::IHook::Result evitaAnello(Packet *datagram);
+    std::string alternativaPer(const std::string& destinazione, const std::set<std::string>& daEvitare);
+    bool passatoDalSatellite(const FantM2 *fant) const;
+    std::vector<RoutingTableEntry> vociPerScelta(const std::string& destinazione,
+                                                 std::vector<RoutingTableEntry> voci);
     bool trustEnabled = false;        // spenta per difetto: non altera gli scenari esistenti
     bool trustLogAll = false;         // registra anche le finestre premiate
     double trustWindowS = 40.0;       // ampiezza della finestra, il Delta

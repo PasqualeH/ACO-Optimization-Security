@@ -272,6 +272,51 @@ simple Ant2 like IManetRouting
         // poterli confrontare.
         bool scoreHopReal = default(true);
 
+        // ---- Formule concordate con i relatori (spente di default) ----
+        // Feromone depositato a ogni FANT e BANT ricevuto, al posto di 100/H:
+        //   c1*Trust + c2*1/H + c3*E/Emax
+        // Trust = fiducia di questo nodo nel vicino da cui arriva il messaggio
+        // (1 se la metrica di fiducia e' spenta); H = hop del messaggio;
+        // E/Emax = energia del vicino (%/100) presa dalla tabella dei BANT.
+        // L'evaporazione resta quella di sempre (x0.8 ogni update_pheromone_Interval).
+        bool newPheromoneFormula = default(false);
+        double pheromoneC1 = default(0.333333);
+        double pheromoneC2 = default(0.333333);
+        double pheromoneC3 = default(0.333333);
+        // E/Emax usato per un vicino da cui non e' ancora arrivato un BANT
+        // (come la fiducia di un nodo mai osservato: non lo si penalizza).
+        double pheromoneUnknownEnergy = default(1.0);
+        // Punteggio di reclutamento:
+        //   c1*Trust + c2*E/Emax + c3*(Tmax-Teff)/(Tmax-Tmin)
+        // Spariscono i termini di hop e banda; la fiducia diventa un termine
+        // sommato invece che un fattore. Teff, Tmax, Tmin ed E come prima.
+        bool newRecruitFormula = default(false);
+        double recruitC1 = default(0.333333);
+        double recruitC2 = default(0.333333);
+        double recruitC3 = default(0.333333);
+
+        // ---- CubeSat solo per il reclutamento ----
+        // false: i FANT e i BANT che annunciano il core (la UPF) non passano dal
+        // collegamento satellitare (scheda wlan[1] delle GCS e satellite), quindi
+        // la strada verso il core e i dati degli utenti restano nella FANET.
+        // Richieste di reclutamento e messaggi dei droni usano il satellite come prima.
+        bool coreViaSatellite = default(true);
+        // true: il CubeSat resta disponibile per i dati, ma solo come RISERVA.
+        // Il feromone verso il core imparato da FANT passati dal satellite e'
+        // tenuto a parte e conta solo se il nodo non ha nessuna strada verso il
+        // core attraverso i droni. Va usato con coreViaSatellite = true.
+        bool coreSatelliteFallback = default(false);
+
+        // ---- Anelli fra due nodi (P6) ----
+        // true: un pacchetto dati non viene rimandato al vicino da cui e' appena
+        // arrivato, e un pacchetto che ripassa dallo stesso nodo (anello di
+        // qualunque lunghezza) non riprende la stessa strada. La voce colpevole
+        // perde feromone (x loopFactor) e il pacchetto va al miglior vicino
+        // diverso (prima fra i non esclusi, poi anche fra gli esclusi); se non
+        // ce n'e' nessuno viene scartato invece di girare fino al TTL.
+        bool loopAvoidance = default(false);
+        double loopFactor = default(0.5);
+
         // --- Metrica di fiducia --------------------------------------------
         // Spenta per difetto, cosi' gli scenari esistenti non cambiano.
         // Accendendola, il punteggio di reclutamento viene moltiplicato per la
