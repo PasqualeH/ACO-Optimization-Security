@@ -58,6 +58,10 @@ network sim1
         int numBgCells = default(0);
         int numgNb = default(0); // Number of total UAVs (15)
         int numOfSats = default(1); // Number of satellites
+        // Capacita' del collegamento PPP gNodeB <-> drone (adh). 0.4Mbps = valore originale;
+        // il paper (Tabella 5, "Max UAV rate") usa 1Mbps. Si cambia dall'omnetpp.ini:
+        //   *.gnbAdhDatarate = 1Mbps
+        double gnbAdhDatarate @unit(bps) = default(0.4Mbps);
 
         @display("bgi=background_earth;bgb=2160,1080");
 
@@ -189,49 +193,49 @@ network sim1
         upf.pppg++ <--> Eth10G <--> iUpf.pppg++;
         iUpf.pppg++ <--> Eth10G <--> gat1.pppg++;
 
-        gnb0.ppp <--> {  datarate = 0.40Mbps; } <--> adh[0].pppg++;
+        gnb0.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[0].pppg++;
         gnb0.x2++ <--> Eth10G <--> adh[0].pppg++;
 
-        gnb1.ppp <--> {  datarate = 0.40Mbps; } <--> adh[1].pppg++;
+        gnb1.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[1].pppg++;
         gnb1.x2++ <--> Eth10G <--> adh[1].pppg++;
 
-        gnb2.ppp <--> {  datarate = 0.40Mbps; } <--> adh[2].pppg++;
+        gnb2.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[2].pppg++;
         gnb2.x2++ <--> Eth10G <--> adh[2].pppg++;
 
-        gnb3.ppp <--> {  datarate = 0.40Mbps; } <--> adh[3].pppg++;
+        gnb3.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[3].pppg++;
         gnb3.x2++ <--> Eth10G <--> adh[3].pppg++;
 
-        gnb4.ppp <--> {  datarate = 0.40Mbps; } <--> adh[4].pppg++;
+        gnb4.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[4].pppg++;
         gnb4.x2++ <--> Eth10G <--> adh[4].pppg++;
 
-        gnb5.ppp <--> {  datarate = 0.40Mbps; } <--> adh[5].pppg++;
+        gnb5.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[5].pppg++;
         gnb5.x2++ <--> Eth10G <--> adh[5].pppg++;
 
-        gnb6.ppp <--> {  datarate = 0.40Mbps; } <--> adh[6].pppg++;
+        gnb6.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[6].pppg++;
         gnb6.x2++ <--> Eth10G <--> adh[6].pppg++;
 
-        gnb7.ppp <--> {  datarate = 0.40Mbps; } <--> adh[7].pppg++;
+        gnb7.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[7].pppg++;
         gnb7.x2++ <--> Eth10G <--> adh[7].pppg++;
 
-        gnb8.ppp <--> {  datarate = 0.40Mbps; } <--> adh[8].pppg++;
+        gnb8.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[8].pppg++;
         gnb8.x2++ <--> Eth10G <--> adh[8].pppg++;
 
-        gnb9.ppp <--> {  datarate = 0.40Mbps; } <--> adh[9].pppg++;
+        gnb9.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[9].pppg++;
         gnb9.x2++ <--> Eth10G <--> adh[9].pppg++;
 
-        gnb10.ppp <--> {  datarate = 0.40Mbps; } <--> adh[10].pppg++;
+        gnb10.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[10].pppg++;
         gnb10.x2++ <--> Eth10G <--> adh[10].pppg++;
 
-        gnb11.ppp <--> {  datarate = 0.40Mbps; } <--> adh[11].pppg++;
+        gnb11.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[11].pppg++;
         gnb11.x2++ <--> Eth10G <--> adh[11].pppg++;
 
-        gnb12.ppp <--> {  datarate = 0.40Mbps; } <--> adh[12].pppg++;
+        gnb12.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[12].pppg++;
         gnb12.x2++ <--> Eth10G <--> adh[12].pppg++;
 
-        gnb13.ppp <--> {  datarate = 0.40Mbps; } <--> adh[13].pppg++;
+        gnb13.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[13].pppg++;
         gnb13.x2++ <--> Eth10G <--> adh[13].pppg++;
 
-        gnb14.ppp <--> {  datarate = 0.40Mbps; } <--> adh[14].pppg++;
+        gnb14.ppp <--> {  datarate = parent.gnbAdhDatarate; } <--> adh[14].pppg++;
         gnb14.x2++ <--> Eth10G <--> adh[14].pppg++;
 
         for i=0..numS-1 {
